@@ -26,7 +26,8 @@ public partial class MainViewModel
         try
         {
             opt = opt.Clone();
-            FrameParams p = BuildParams();
+            FrameParams p = CurrentParamsForStorage();
+            var inputs = ExportInputPaths();
             string srcPath = frame.Path;
             // Overwrite stays the rule for a single export: the save dialog already asked, and the
             // format came from the options dialog rather than being guessed from the extension.
@@ -37,6 +38,7 @@ public partial class MainViewModel
             await PreparePhotoExportAsync();
             JpegIO.JpegFit? fit = await Task.Run(() =>
             {
+                new ExportInputs(inputs).RequireSeparate(path);
                 if (Path.GetDirectoryName(Path.GetFullPath(path)) is { } outDir) ExportFile.CleanupStale(outDir);
                 return ExportPhoto(srcPath, exportBox, ep, path, opt, pipelineVersion, tiffInputAssumption, ct);
             }, ct);
@@ -49,6 +51,11 @@ public partial class MainViewModel
         }
         finally { EndPhotoExport(owner); }
     }
+
+    // Snapshot on the UI thread. Resolve filesystem aliases on the export worker.
+    private string?[] ExportInputPaths() =>
+        [.. Frames.Select(f => f.Path), _roll?.ProjectPath, _lccSourcePath, .. _calRgbPaths ?? [],
+            .. Frames.Select(f => f.Params.PrintLut).Where(path => !string.IsNullOrEmpty(path) && !PrintLuts.IsBuiltin(path))];
 
     private bool _photoExportActive;
     private TaskCompletionSource? _patchExportWait;
@@ -596,8 +603,8 @@ public partial class MainViewModel
         (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
         RegionRender.Roi roi, CancellationToken ct)
     {
-        // Read the zoom patch from the finished export pixels at their native resolution.
-        // A separate regional pipeline can disagree at filter and demosaic boundaries.
+        // Use a finished master when available. Otherwise start from full-frame
+        // corrections so a patch never creates new demosaic or repair boundaries.
         _previewRenderLane.Wait(ct);
         try
         {
@@ -605,6 +612,8 @@ public partial class MainViewModel
             if (cached?.Key == key) return CropPhotoPatch(cached.Rendered, roi);
             return WithPhotoSource(key, p, box, assumption, ct, retain: true, (source, boxed, reuseFilm) =>
             {
+                if (reuseFilm && FilmPreviewCacheEnabled && _filmPreviews.RenderPatch(source, boxed,
+                    key.Pipeline, ColorManagement, ct, key.Source, roi) is { } patch) return patch;
                 var master = RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);
                 if (CanKeepPhotoMaster(master))
                     Volatile.Write(ref _photoPreviewMaster, new PhotoMaster(key, master));

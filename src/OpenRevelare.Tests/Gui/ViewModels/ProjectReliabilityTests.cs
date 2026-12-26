@@ -74,6 +74,12 @@ public sealed class ProjectReliabilityTests
         Assert.Equal(steps + 1, persisted.Count(version => version.Name is null));
         Assert.Equal(0.06, persisted.First(version => version.Name is null).Params.ExposureEv);
         Assert.Equal(0.75, persisted.Last(version => version.Name is null).Params.ExposureEv);
+
+        await vm.ExportRollAsync(Path.Combine(dir, "outputs"), new ExportOptions { Format = ExportFormat.Tiff16 });
+        var recovery = BatchExportStore.Load(project);
+        Assert.NotNull(recovery);
+        Assert.Empty(Assert.Single(recovery.Value.Snapshot.Frames).EditVersions);
+        Assert.Equal(persisted.Count, Assert.Single(Project.Load(project).Frames).EditVersions.Count);
     }
 
     [Fact]
@@ -774,5 +780,67 @@ public sealed class ProjectReliabilityTests
         Assert.False(job.CanRetry);
         Assert.Contains("已完成的导出文件已改变", job.RecoveryBlockedReason);
         Assert.False(File.Exists(job.Items[1].OutputPath));
+    }
+
+    [Fact]
+    public async Task Photo_exports_never_replace_the_roll_inputs_even_in_overwrite_mode()
+    {
+        string dir = Folder(), a = Image(dir, "first.tiff"), b = Image(dir, "second.tiff");
+        string path = ProjectFile(dir, new() { SourcePath = a }, new() { SourcePath = b });
+        var original = File.ReadAllBytes(b);
+        using var vm = new MainViewModel();
+        await vm.OpenProjectAsync(path);
+        await Settle(vm);
+        var options = new ExportOptions { Conflict = ExportFile.ConflictPolicy.Overwrite };
+        await vm.ExportAsync(b, options);
+        Assert.Equal(original, File.ReadAllBytes(b));
+        await vm.ExportRollAsync(dir, options);
+        Assert.Equal(original, File.ReadAllBytes(b));
+        Assert.DoesNotContain(vm.LastBatchExportJob?.Items ?? [], i =>
+            i.State == BatchExportState.Completed && (i.OutputPath == a || i.OutputPath == b));
+    }
+
+    [Fact]
+    public async Task Single_export_uses_applied_crop_while_the_editor_shows_the_entire_negative()
+    {
+        string dir = Folder(), source = Image(dir, "frame.tiff");
+        string path = ProjectFile(dir, new Project.Frame
+        {
+            SourcePath = source, Params = new() { CropRect = (.25, .25, .5, .5) }
+        });
+        using var vm = new MainViewModel();
+        await vm.OpenProjectAsync(path);
+        await Settle(vm);
+        vm.CropEditing = true;
+        Assert.Null(vm.RenderParamsForTest().CropRect);
+        string output = Path.Combine(dir, "result.tiff");
+        await vm.ExportAsync(output, new ExportOptions { KeepSourceExif = false });
+        Assert.True(File.Exists(output), vm.StatusText);
+        Assert.Equal((8, 6), RasterInput.ReadSize(output));
+    }
+
+    [Fact]
+    public async Task Later_batch_failure_cannot_rebaseline_an_externally_changed_output()
+    {
+        string dir = Folder(), first = Image(dir, "first.tif"), second = Image(dir, "second.tif");
+        string path = ProjectFile(dir, new() { SourcePath = first }, new() { SourcePath = second });
+        string target = Path.Combine(dir, "out.tiff");
+        var items = new BatchExportItem[]
+        {
+            new(first, target, _ => { File.WriteAllText(target, "ok"); return Task.FromResult(""); }),
+            new(second, Path.Combine(dir, "bad.tiff"), _ =>
+            {
+                File.AppendAllText(target, "changed");
+                throw new IOException("fail second");
+            }),
+        };
+        var job = new BatchExportJob(dir, items);
+        var snapshot = Project.Load(path);
+        var state = BatchExportStore.Create(path, snapshot, new ExportOptions(), job, [null, null],
+            ColorPipelineVersion.ManagedV2, TiffInputAssumption.Linear);
+        job.StateChangedAsync = () => { BatchExportStore.Save(state, job); return Task.CompletedTask; };
+        await job.RunAsync(default, (_, _) => { });
+        Assert.NotNull(BatchExportStore.Validate(state, snapshot));
+        Assert.NotNull(BatchExportStore.Load(path)!.Value.Blocked);
     }
 }

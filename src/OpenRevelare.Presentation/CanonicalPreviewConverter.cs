@@ -183,8 +183,12 @@ public static class CanonicalPreviewConverter
 
     private static void RunPixels(int pixelCount, Action<int, int> body)
     {
+        // Packing large managed previews needs no per-worker ICC lease. Leave two
+        // logical cores for the UI and other work on machines with spare parallelism.
+        int limit = pixelCount >= 1_000_000 ? Math.Clamp(Environment.ProcessorCount - 2, MaximumWorkers, 8)
+            : MaximumWorkers;
         int workers = pixelCount >= ParallelPixelThreshold
-            ? Math.Min(MaximumWorkers, Math.Min(Environment.ProcessorCount,
+            ? Math.Min(limit, Math.Min(Environment.ProcessorCount,
                 (pixelCount + MinimumPixelsPerWorker - 1) / MinimumPixelsPerWorker))
             : 1;
         if (workers == 1)

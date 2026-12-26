@@ -217,22 +217,39 @@ public static class GpuAcceleration
             if (_unavailable || mode == GpuAccelerationMode.Off) return false;
             bool calibrated = Decisions.TryGetValue(key, out var decision);
             if (mode == GpuAccelerationMode.Auto && calibrated && !decision!.Profitable) return false;
-            _session ??= new GpuComputeSession();
-            ReleasePreviewOnLane();
-            if (preview && _session.CheckHslPreview() is { } hslFailure && hslPreview)
+            GpuWorkloadMeasurement? baseline = null;
+            if (!calibrated && hslPreview) Decisions.TryGetValue(key[..^HslKeySuffix.Length], out baseline);
+
+            // A cold negative preview has a CPU-only reference that reads the same immutable
+            // input as Metal. Overlap it with device setup and the first upload. Never queue
+            // work for a calibrated edit or an HSL extension of an existing calibration.
+            bool overlap = !calibrated && baseline is null && Environment.ProcessorCount >= 4
+                && previewPath is PreviewPath.Negative or PreviewPath.HslNegative;
+            var pending = overlap ? Task.Run(() => Measure(cpu)) : null;
+            (float[] Pixels, double Ms)? coldReference = null;
+            float[] accelerated;
+            double gpuMs;
+            try
             {
-                Reject(hslFailure, previewPath);
-                return false;
+                _session ??= new GpuComputeSession();
+                ReleasePreviewOnLane();
+                if (preview && _session.CheckHslPreview() is { } hslFailure && hslPreview)
+                {
+                    Reject(hslFailure, previewPath);
+                    return false;
+                }
+                (accelerated, gpuMs) = Measure(gpu);
             }
-            long start = Stopwatch.GetTimestamp();
-            float[] accelerated = gpu();
-            double gpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            finally
+            {
+                // Join even on device failure before the caller may retire source buffers.
+                if (pending is not null) coldReference = pending.GetAwaiter().GetResult();
+            }
 
             // A validated HSL kernel can extend a calibrated preview route. Its
             // non-HSL CPU time is a conservative budget, since the CPU would also
             // have to run HSL. Otherwise calibrate the entire render as usual.
-            if (!calibrated && hslPreview && Decisions.TryGetValue(key[..^HslKeySuffix.Length], out var baseline)
-                && gpuMs < baseline.CpuMs * 0.9)
+            if (baseline is not null && gpuMs < baseline.CpuMs * 0.9)
             {
                 Decisions[key] = new(key, baseline.CpuMs, gpuMs, true) { ColdCpuMs = baseline.ColdCpuMs, ColdGpuMs = gpuMs };
                 result = accelerated;
@@ -241,9 +258,7 @@ public static class GpuAcceleration
             }
             if (!calibrated)
             {
-                start = Stopwatch.GetTimestamp();
-                float[] reference = cpu();
-                double cpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var (reference, cpuMs) = coldReference ?? Measure(cpu);
                 if (!MatchesReference(reference, accelerated, exact, useEncodedTolerance))
                 {
                     Reject(useEncodedTolerance ? DescribePreviewMismatch(reference, accelerated)
@@ -255,16 +270,10 @@ public static class GpuAcceleration
                 // An interactive request only needs one CPU reference. A second Metal dispatch
                 // measures resident use after the initial upload. Batch calibration warms both.
                 if (!preview)
-                {
-                    start = Stopwatch.GetTimestamp();
-                    reference = cpu();
-                    cpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                }
+                    (reference, cpuMs) = Measure(cpu);
                 if (!preview || warmPreviewInput)
                 {
-                    start = Stopwatch.GetTimestamp();
-                    accelerated = gpu();
-                    gpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    (accelerated, gpuMs) = Measure(gpu);
                     if (!MatchesReference(reference, accelerated, exact, useEncodedTolerance))
                     {
                         Reject(useEncodedTolerance ? DescribePreviewMismatch(reference, accelerated)
@@ -318,6 +327,13 @@ public static class GpuAcceleration
             ReleasePreviewOnLane();
             Monitor.Exit(Gate);
         }
+    }
+
+    private static (float[] Pixels, double Ms) Measure(Func<float[]> render)
+    {
+        long start = Stopwatch.GetTimestamp();
+        var pixels = render();
+        return (pixels, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
     private static void Reject(string reason, PreviewPath path)

@@ -135,4 +135,32 @@ public sealed class ExportFileTests
             return path;
         }
     }
+
+    [Fact]
+    public void No_replace_commit_preserves_a_concurrent_writer_and_cleans_staging()
+    {
+        string dir = NewDirectory(), path = Path.Combine(dir, "roll.tif");
+        Assert.ThrowsAny<IOException>(() => ExportFile.Write(path, stage =>
+        {
+            File.WriteAllText(stage, "ours");
+            File.WriteAllText(path, "theirs");
+        }, overwrite: false));
+        Assert.Equal("theirs", File.ReadAllText(path));
+        Assert.Single(Directory.EnumerateFiles(dir));
+    }
+
+    [Fact]
+    public void Source_protection_resolves_parent_aliases_and_normalizes_case()
+    {
+        string dir = NewDirectory(), path = Path.Combine(dir, "frame.tif");
+        File.WriteAllText(path, "original");
+        var inputs = new ExportInputs([path]);
+        Assert.Throws<IOException>(() => inputs.RequireSeparate(Path.Combine(dir, "FRAME.TIF")));
+        inputs.RequireSeparate(Path.Combine(dir, "new", "frame.tif"));
+        if (OperatingSystem.IsWindows()) return; // symlink creation may require developer mode
+        string alias = dir + "-link";
+        Directory.CreateSymbolicLink(alias, dir);
+        try { Assert.Throws<IOException>(() => inputs.RequireSeparate(Path.Combine(alias, "frame.tif"))); }
+        finally { Directory.Delete(alias); }
+    }
 }

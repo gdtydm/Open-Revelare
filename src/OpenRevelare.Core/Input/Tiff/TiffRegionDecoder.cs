@@ -171,7 +171,10 @@ internal static class TiffRegionDecoder
         int yTo)
     {
         int maxWidth = windows.Max(w => w.X1) - windows.Min(w => w.X0);
-        var row = new float[checked(maxWidth * 3)];
+        // A single native-size RGB window owns every sample of its output rows. Decode
+        // directly into those rows, including any in-place profile conversion.
+        bool direct = windows.Length == 1 && windows[0].Factor == 1 && spp == 3 && bps is 16 or 32;
+        var row = direct ? Array.Empty<float>() : new float[checked(maxWidth * 3)];
         byte[] scanline = new byte[tif.ScanlineSize()];
         RowStage rowStage = stage?.Invoke() ?? default;
         try
@@ -181,6 +184,19 @@ internal static class TiffRegionDecoder
                 if (!tif.ReadScanline(scanline, y))
                     throw new IOException($"failed reading TIFF scanline {y} from '{Path.GetFileName(path)}'");
                 if (y < yFrom) continue;
+                if (direct)
+                {
+                    var window = windows[0];
+                    int count = window.OutWidth * 3;
+                    var target = outputs[0].AsSpan((y - window.Y0) * count, count);
+                    if (bps == 16)
+                        SampleConversion.ToFloat(MemoryMarshal.Cast<byte, ushort>(scanline.AsSpan())
+                            .Slice(window.X0 * 3, count), target, sampleScale);
+                    else
+                        MemoryMarshal.Cast<byte, float>(scanline.AsSpan()).Slice(window.X0 * 3, count).CopyTo(target);
+                    rowStage.Transform?.Invoke(target, window.OutWidth);
+                    continue;
+                }
                 int xFrom = int.MaxValue, xTo = 0;
                 foreach (SampleWindow window in windows)
                     if (y >= window.Y0 && y < window.Y0 + window.OutHeight * window.Factor)

@@ -73,7 +73,24 @@ public partial class MainViewModel
         CancelPreviewWarmup();
         _preparedPreviews.Clear();
         _filmPreviews.Clear();
-        if (_automaticDustMask is not null && DustEnabled) ScheduleRender(markEdit: false);
+        // The repair engine changed without changing the mask or the slider values.
+        // Invalidate the published key and zoom layer as well as the working caches.
+        if ((_automaticDustMask is not null && DustEnabled) || _dustReviewPreviewMask is { PixelCount: > 0 })
+        {
+            _renderCts?.Cancel();
+            _publishedPreviewKey = null;
+            Volatile.Write(ref _photoPreviewMaster, null);
+            ClearSharpPatch();
+            ScheduleRender(markEdit: false);
+        }
+        bool refreshStrip = false;
+        foreach (var frame in Frames)
+        {
+            if (frame.Params is not { DustEnabled: true, AutomaticDustMask: not null }) continue;
+            SetThumbnail(frame, null);
+            refreshStrip = true;
+        }
+        if (refreshStrip) RestartThumbnails();
     }
 
     internal FrameParams WithDustReviewPreview(FrameParams parameters)

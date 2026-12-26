@@ -50,7 +50,7 @@ public static class ExportFile
     /// move it onto the target. <paramref name="writeTo"/> receives the path it should write and
     /// may be any encoder that takes a filename.
     /// </summary>
-    public static void Write(string path, Action<string> writeTo)
+    public static void Write(string path, Action<string> writeTo, bool overwrite = true)
     {
         string full = Path.GetFullPath(path);
         string directory = Path.GetDirectoryName(full)
@@ -80,7 +80,9 @@ public static class ExportFile
                 // file: the name cannot flip to content that isn't on the platter yet.
                 using (var handle = new FileStream(temp, FileMode.Open, FileAccess.Write, FileShare.None))
                     handle.Flush(flushToDisk: true);
-                File.Move(temp, full, overwrite: true);
+                // Recheck at publication in the filesystem. Another process can claim
+                // a previously free name while a large RAW is being rendered.
+                File.Move(temp, full, overwrite);
                 return;
             }
             catch

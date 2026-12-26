@@ -54,7 +54,7 @@ public sealed class HistogramData
     /// <summary>Bin the [0,1] interleaved RGB buffer into 256 counts per channel + luma.</summary>
     public static HistogramData FromBuffer(float[] data)
     {
-        var (r, g, b, l) = Bin4(data, static (v, _) => Bin(v), 0f);
+        var (r, g, b, l) = Bin4(data, 0f);
         return new HistogramData { R = r, G = g, B = b, L = l };
     }
 
@@ -70,7 +70,7 @@ public sealed class HistogramData
     /// the histogram is the one thing on screen that must not fall behind the slider.
     /// </summary>
     private static (float[] R, float[] G, float[] B, float[] L) Bin4(
-        float[] data, Func<float, float, int> bin, float axisStops)
+        float[] data, float axisStops)
     {
         int pixels = data.Length / 3;
         // One chunk per ~64 K pixels; below one chunk the fork costs more than it saves.
@@ -84,10 +84,21 @@ public sealed class HistogramData
             for (int p = start; p < end; p += 3)
             {
                 float rv = data[p], gv = data[p + 1], bv = data[p + 2];
-                local[bin(rv, axisStops)]++;
-                local[256 + bin(gv, axisStops)]++;
-                local[512 + bin(bv, axisStops)]++;
-                local[768 + bin(0.2126f * rv + 0.7152f * gv + 0.0722f * bv, axisStops)]++;
+                float luma = 0.2126f * rv + 0.7152f * gv + 0.0722f * bv;
+                if (axisStops == 0f)
+                {
+                    local[Bin(rv)]++;
+                    local[256 + Bin(gv)]++;
+                    local[512 + Bin(bv)]++;
+                    local[768 + Bin(luma)]++;
+                }
+                else
+                {
+                    local[ExtendedBin(rv, axisStops)]++;
+                    local[256 + ExtendedBin(gv, axisStops)]++;
+                    local[512 + ExtendedBin(bv, axisStops)]++;
+                    local[768 + ExtendedBin(luma, axisStops)]++;
+                }
             }
             partial[c] = local;
         });
@@ -137,7 +148,7 @@ public sealed class HistogramData
         }
 
         float stops = StopsFor(targetHeadroom);
-        var (r, g, b, l) = Bin4(frame.Pixels.Data, static (v, s) => ExtendedBin(v, s), stops);
+        var (r, g, b, l) = Bin4(frame.Pixels.Data, stops);
         return new HistogramData
         {
             R = r, G = g, B = b, L = l, IsExtended = true, SdrBinCount = ExtendedSdrBins,

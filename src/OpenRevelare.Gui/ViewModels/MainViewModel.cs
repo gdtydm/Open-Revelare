@@ -5428,7 +5428,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// live control values into the current frame — and CLONES every frame's params, so the
     /// caller can hand the result to a background writer while editing continues.
     /// </summary>
-    private Project.Data BuildProjectData()
+    private Project.Data BuildProjectData(bool includeHistory = true)
     {
         if (!_interacting) CommitUndo();
         CommitLiveParams(CurrentFrame);
@@ -5468,7 +5468,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             {
                 SourcePath = f.Path, IsVirtual = f.IsVirtual, Params = f.Params.Clone(),
                 SourceFingerprint = f.SourceFingerprint,
-                EditVersions = f.EditVersions.ToArray(),
+                EditVersions = includeHistory ? f.EditVersions.ToArray() : [],
             });
         return data;
     }
@@ -5483,7 +5483,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
         try
         {
-            await _projectSession.SaveIfDirtyAsync(_roll.ProjectPath, BuildProjectData, ProjectWriterAsync, data =>
+            await _projectSession.SaveIfDirtyAsync(_roll.ProjectPath, () => BuildProjectData(), ProjectWriterAsync, data =>
             {
                 SyncRollEntry();
                 Catalog.Upsert(_roll);

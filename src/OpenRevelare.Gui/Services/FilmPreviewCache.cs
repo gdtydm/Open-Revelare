@@ -23,10 +23,12 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
     {
         get
         {
-            lock (_gate) return _entries.Sum(e => e.Film.ResidentBytes)
-                + (_negativeStage?.Frame.ResidentBytes ?? 0) + (_curveStage?.Frame?.ResidentBytes ?? 0);
+            lock (_gate) return ResidentBytesLocked();
         }
     }
+    private long ResidentBytesLocked() => _entries.Sum(e => e.Film.ResidentBytes)
+        + (_negativeStage?.Frame.ResidentBytes ?? 0) + (_curveStage?.Frame?.ResidentBytes ?? 0);
+
     internal long Preparations => Interlocked.Read(ref _preparations);
     internal long Hits => Interlocked.Read(ref _hits);
 
@@ -43,9 +45,11 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
 
     internal bool TryRenderNegativePreview(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
         IColorManagementEngine cmm, CancellationToken ct, SourceStamp stamp, int previewEdge,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RenderedFrame? preview)
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RenderedFrame? preview,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out PreparedNegativeFrame? corrected)
     {
         preview = null;
+        corrected = null;
         if (version != ColorPipelineVersion.ManagedV2 || !Pipeline.CanTryMetalNegativePreview(source, parameters, previewEdge))
             return false;
 
@@ -53,7 +57,7 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
         lock (_gate) generation = _generation;
         stamp.RequireCurrent();
         CalibrationSources.RequireCurrent(parameters);
-        var corrected = PrepareNegative(source, parameters, stamp, generation, ct, residentPreview: true);
+        corrected = PrepareNegative(source, parameters, stamp, generation, ct, residentPreview: true);
         ct.ThrowIfCancellationRequested();
         if (corrected is null || !Pipeline.TryRenderMetalNegativePreview(source, corrected, parameters, cmm, previewEdge, out preview))
             return false;
@@ -63,6 +67,18 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
         CalibrationSources.RequireCurrent(parameters);
         RenderTrace.Count("preview.negative.metal");
         return true;
+    }
+
+    internal RenderedRegion? RenderPatch(WorkingFrame source, FrameParams p, ColorPipelineVersion version,
+        IColorManagementEngine cmm, CancellationToken ct, SourceStamp stamp, RegionRender.Roi roi)
+    {
+        if (version != ColorPipelineVersion.ManagedV2 || p.IsPositiveFilm || p.Rotation != 0
+            || p.OutputIntent == OutputIntent.None) return null;
+        long generation;
+        lock (_gate) generation = _generation;
+        ct.ThrowIfCancellationRequested();
+        var corrected = PrepareNegative(source, p, stamp, generation, ct, residentPreview: true);
+        return corrected is null ? null : Pipeline.RenderManagedNegativePatch(corrected, p, roi, cmm, ct);
     }
 
     private RenderedFrame Render(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
@@ -244,6 +260,24 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             }
         }
         return prepared;
+    }
+
+    internal void TrimTo(long bytes)
+    {
+        lock (_gate)
+        {
+            long used = ResidentBytesLocked();
+            if (used <= bytes) return;
+            _generation++;
+            used -= _curveStage?.Frame?.ResidentBytes ?? 0;
+            _curveStage = null;
+            while (_entries.Count > 0 && used > bytes)
+            {
+                used -= _entries[0].Film.ResidentBytes;
+                _entries.RemoveAt(0);
+            }
+            if (used > bytes) _negativeStage = null;
+        }
     }
 
     internal void Clear()

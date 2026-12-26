@@ -24,6 +24,23 @@ public sealed class ExactResampleTests
         return img;
     }
 
+    [Theory]
+    [InlineData(801, 527, 239, 183)]
+    [InlineData(121, 97, 120, 96)]
+    [InlineData(96, 72, 24, 18)]
+    [InlineData(137, 149, 1, 1)]
+    public void Row_bands_match_two_separate_passes_bit_for_bit(int w, int h, int dw, int dh)
+    {
+        var src = new ImageBuffer(w, h);
+        var random = new Random(27);
+        for (int i = 0; i < src.Data.Length; i++) src.Data[i] = random.NextSingle() * 5 - 1;
+        var horizontal = new ImageBuffer(dw, h, Resample.ResizeOnCpu(src, dw, h));
+        var reference = Resample.ResizeOnCpu(horizontal, dw, dh);
+        Assert.Equal(reference, Resample.ResizeOnCpu(src, dw, dh));
+        Assert.Equal(reference, ExportExecution.RunLowMemory(() => Resample.ResizeOnCpu(src, dw, dh)));
+        Assert.Equal(reference, ExportExecution.RunSequential(() => Resample.ResizeOnCpu(src, dw, dh)));
+    }
+
     private static ImageBuffer Flat(int w, int h, float v) => Fill(w, h, (_, _) => (v, v, v));
 
     [Theory]

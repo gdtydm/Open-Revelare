@@ -519,7 +519,7 @@ public static class RegionRender
     }
 
     // ── request → whole displayed pixels ─────────────────────────────────────────
-    private static ((int X0, int Y0, int X1, int Y1) Rect, Roi Realised) Realise(
+    internal static ((int X0, int Y0, int X1, int Y1) Rect, Roi Realised) Realise(
         int srcW, int srcH, FrameParams cal, Roi roi)
     {
         var (dw, dh) = DisplayedSize(srcW, srcH, cal);

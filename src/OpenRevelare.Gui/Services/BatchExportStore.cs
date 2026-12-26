@@ -69,8 +69,12 @@ internal static class BatchExportStore
         return Path.Combine(Settings.DataDir, "batch-jobs",
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normal))));
     }
-    private static string HashProject(string path) =>
-        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    private static string HashProject(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
     private static Dictionary<string, string?> References(Project.Data data)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -98,7 +102,7 @@ internal static class BatchExportStore
             Items = job.Items.Select((item, i) => new SavedItem
             {
                 SourcePath = item.SourcePath, OutputPath = item.OutputPath,
-                State = item.State, Box = boxes[i],
+                Box = boxes[i],
             }).ToArray(),
         };
         // The state file is published last: a crash between these writes leaves the previous job
@@ -132,9 +136,10 @@ internal static class BatchExportStore
     {
         foreach (var (saved, item) in state.Items.Zip(job.Items))
         {
+            // Never adopt a replacement file as the result of an earlier successful item.
+            if (saved.State != BatchExportState.Completed && item.State == BatchExportState.Completed)
+                saved.CompletedOutput = FileRevision.TryCapture(item.OutputPath);
             saved.State = item.State; saved.Error = item.Error; saved.Detail = item.Detail;
-            saved.CompletedOutput = item.State == BatchExportState.Completed
-                ? FileRevision.TryCapture(item.OutputPath) : null;
         }
         AtomicFile.WriteAllText(Path.Combine(Folder(state.ProjectPath), "last.json"),
             JsonSerializer.Serialize(state, Json));

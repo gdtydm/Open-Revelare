@@ -317,7 +317,7 @@ public partial class MainViewModel
         double[,]? dm = null, cm = null; ImageBuffer? lcc = null;
         string? calibrationWarning = null, lccWarning = null;
         var contentPaths = data.Frames.Where(f => !f.IsVirtual).Select(f => f.SourcePath).ToList();
-        await Task.Run(() =>
+        var recoveredJob = await Task.Run(() =>
         {
             try
             {
@@ -370,6 +370,7 @@ public partial class MainViewModel
             }
 
             finally { ReportBackground(""); }
+            return BatchExportStore.Load(path);
         });
 
         // Relink/calibration can leave the dialog up for a long time. Capture any edits made to
@@ -486,7 +487,7 @@ public partial class MainViewModel
         // Autosave now tracks THIS project file. Adopted after the frames are in place so the
         // entry's frame count is the real one.
         AdoptProject(path);
-        bool recoveredBatch = RestoreBatchJob(path);
+        bool recoveredBatch = RestoreBatchJob(recoveredJob);
         _projectSession.AdoptLoaded(loadedRevision, File.GetLastWriteTime(path));
         NotifyProjectDependencies();
         if (relinked) MarkRollDirty();   // the repaired paths, written back on the next idle pause
@@ -1211,7 +1212,7 @@ public partial class MainViewModel
         SyncPreviewFrameRect();
 
         FrameParamsLoaded?.Invoke(p);   // view syncs the curve editor
-        if (!_paramsLoaded || !ResyncSplitPreview()) ScheduleRender();
+        if (!_paramsLoaded || !ResyncSplitPreview()) ScheduleRender(initialLoad: !_paramsLoaded);
     }
 
 }

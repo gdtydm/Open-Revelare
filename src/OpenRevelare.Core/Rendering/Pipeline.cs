@@ -338,6 +338,49 @@ public static class Pipeline
         return PrepareInput(source.Pixels, Monochrome.Collapse(cal));
     }
 
+    /// <summary>Finish a native-resolution patch from the same full-frame corrections as export.
+    /// Orientation and crop only permute pixels. Straightening interpolates after inversion,
+    /// so it still needs the full render. The preparation must match the source and calibration.</summary>
+    public static RenderedRegion? RenderManagedNegativePatch(PreparedNegativeFrame negative, FrameParams cal,
+        RegionRender.Roi roi, IColorManagementEngine colorManagement, CancellationToken ct = default)
+    {
+        ImageBuffer input = negative.Pixels;
+        if (cal.IsPositiveFilm || cal.Rotation != 0 || cal.OutputIntent == OutputIntent.None
+            || RegionRender.MetalPreviewGridFor(input, cal) is not { } grid) return null;
+
+        var (rect, realised) = RegionRender.Realise(input.Width, input.Height, cal, roi);
+        int width = rect.X1 - rect.X0, height = rect.Y1 - rect.Y0;
+        if ((long)width * height > RegionRender.MaxSourcePixels) return null;
+        ct.ThrowIfCancellationRequested();
+        var patch = new ImageBuffer(width, height).InheritSourceFrom(input);
+        bool[]? mask = negative.SprocketMask;
+        bool[]? fill = mask is null ? null : new bool[width * height];
+        for (int y = 0; y < height; y++)
+        {
+            ct.ThrowIfCancellationRequested();
+            int src = grid.Origin + (rect.Y0 + y) * grid.StepY + rect.X0 * grid.StepX;
+            int dst = y * width;
+            if (grid.StepX == 1)
+            {
+                Array.Copy(input.Data, src * 3, patch.Data, dst * 3, width * 3);
+                if (mask is not null) Array.Copy(mask, src, fill!, dst, width);
+                continue;
+            }
+            for (int x = 0; x < width; x++, src += grid.StepX, dst++)
+            {
+                input.Data.AsSpan(src * 3, 3).CopyTo(patch.Data.AsSpan(dst * 3, 3));
+                if (mask is not null) fill![dst] = mask[src];
+            }
+        }
+
+        FrameParams physical = Monochrome.Collapse(cal);
+        Inversion.InvertInPlace(patch, physical, physical.DecoupleChromaAmp, ResolveChromaMatrix(physical));
+        if (fill is not null) Sprocket.ApplyMask(patch.Data, fill);
+        ct.ThrowIfCancellationRequested();
+        FinishManaged(patch, fill, cal, colorManagement);
+        return new(DescribeRenderedPixels(patch, cal, ColorPipelineVersion.ManagedV2), realised);
+    }
+
     /// <summary>Prepare the shared input to managed curve edits. In SDR this includes light
     /// scaling, levels, contrast, highlights and shadows. HDR retains its linear target input.</summary>
     public static PreparedCurveFrame PrepareManagedCurves(PreparedFilmFrame film, FrameParams cal,
@@ -389,7 +432,7 @@ public static class Pipeline
 
         if (!PrepareMetalGrade(cal, space, prepared.Fill is not null, 0, out var curves, out var grade)) return false;
 
-        float[] Cpu() => ResizeMetalReference(RenderManagedCurves(prepared, cal), space, width, height);
+        float[] Cpu() => ResizeMetalReference(RenderManagedCurves(prepared, cal).Pixels, space, width, height);
 
         if (!GpuAcceleration.TryGradePreview(source, prepared.Fill, width, height, reuseInput, curves, grade, Cpu, out var resized))
             return false;
@@ -452,8 +495,14 @@ public static class Pipeline
 
         float[] negativeGrade = [.. ColorSpaces.Convert(ColorPipeline.Working, space).Cast<double>().Select(v => (float)v),
             plan.ShadowAmount, plan.ShadowGamma, plan.HighlightAmount, plan.HighlightGamma];
-        float[] Cpu() => ResizeMetalReference(RenderPreparedFilm(PrepareFilm(source, cal, negative), cal,
-            ColorPipelineVersion.ManagedV2, colorManagement), space, width, height);
+        float[] Cpu()
+        {
+            // This preparation belongs only to calibration. Its inverted pixels are private,
+            // so the export finish and resize may consume them without a second full copy.
+            var film = PrepareFilm(source, cal, negative);
+            FinishManaged(film.Pixels, film.Fill, cal, colorManagement);
+            return ResizeMetalReference(film.Pixels, space, width, height);
+        }
 
         if (!GpuAcceleration.TryNegativePreview(input, negative.SprocketMask, width, height, grid, curves, grade, tables, negativeGrade, Cpu,
             out var resized)) return false;
@@ -487,10 +536,10 @@ public static class Pipeline
         return float.IsFinite(plan.SaturationFactor) && Array.TrueForAll(curves, float.IsFinite);
     }
 
-    private static float[] ResizeMetalReference(RenderedFrame reference, ColorSpaceDef space, int width, int height)
+    private static float[] ResizeMetalReference(ImageBuffer reference, ColorSpaceDef space, int width, int height)
     {
-        OutputRender.Decode(reference.Pixels.Data, space);
-        float[] result = Resample.ResizeOnCpu(reference.Pixels, width, height);
+        OutputRender.Decode(reference.Data, space);
+        float[] result = Resample.ResizeOnCpu(reference, width, height);
         OutputRender.Encode(result, space);
         return result;
     }

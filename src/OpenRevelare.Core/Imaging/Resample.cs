@@ -158,10 +158,68 @@ public static class Resample
 
     internal static float[] ResizeOnCpu(ImageBuffer src, int dw, int dh)
     {
+        if (dw < src.Width && dh < src.Height)
+            return DownsampleRows(src, dw, dh);
+
         // Horizontal first, into a full-height intermediate, then vertical: two 1-D passes cost
         // (dw·h + dw·dh) weighted samples against the (dw·dh·taps²) of a single 2-D pass.
         float[] horizontal = ResampleAxis(src.Data, src.Width, src.Height, dw, horizontally: true);
         return ResampleAxis(horizontal, dw, src.Height, dh, horizontally: false);
+    }
+
+    // Consecutive area filters overlap by at most one nonzero source row.
+    // Each band needs only that last horizontal row, instead of a full-height
+    // intermediate. Preserve the two passes' float rounding and tap order.
+    private static float[] DownsampleRows(ImageBuffer src, int width, int height)
+    {
+        var xt = AxisTaps(src.Width, width);
+        var yt = AxisTaps(src.Height, height);
+        int stride = checked(width * 3);
+        var result = new float[checked(height * stride)];
+        int workers = ExportExecution.Options.MaxDegreeOfParallelism;
+        if (workers < 1) workers = Environment.ProcessorCount;
+        int bands = ExportExecution.IsSequential ? 1 : Math.Min(height, workers * 2);
+        ParallelSweep.For(0, bands, band =>
+        {
+            var row = new float[stride];
+            int previous = -1;
+            int end = (int)((long)(band + 1) * height / bands);
+            for (int y = (int)((long)band * height / bands); y < end; y++)
+            {
+                var (start, weights) = yt[y];
+                var output = result.AsSpan(y * stride, stride);
+                for (int t = 0; t < weights.Length; t++)
+                {
+                    float w = weights[t];
+                    if (w == 0f) continue;
+                    if (start + t != previous)
+                    {
+                        previous = start + t;
+                        HorizontalRow(src.Data, previous * src.Width, xt, row);
+                    }
+                    for (int i = 0; i < stride; i++) output[i] += row[i] * w;
+                }
+            }
+        });
+        return result;
+    }
+
+    private static void HorizontalRow(float[] src, int offset, (int Start, float[] Weights)[] taps,
+        Span<float> row)
+    {
+        for (int x = 0; x < taps.Length; x++)
+        {
+            var (start, weights) = taps[x];
+            float r = 0f, g = 0f, b = 0f;
+            for (int t = 0; t < weights.Length; t++)
+            {
+                float w = weights[t];
+                if (w == 0f) continue;
+                int i = (offset + start + t) * 3;
+                r += src[i] * w; g += src[i + 1] * w; b += src[i + 2] * w;
+            }
+            row[x * 3] = r; row[x * 3 + 1] = g; row[x * 3 + 2] = b;
+        }
     }
 
     /// <summary>
@@ -180,8 +238,14 @@ public static class Resample
         // Computed once per axis: every output row (or column) shares the same weights.
         (int Start, float[] Weights)[] taps = AxisTaps(srcLength, length);
 
-        int lines = horizontally ? height : width;
-        ParallelSweep.For(0, lines, line =>
+        if (horizontally)
+        {
+            ParallelSweep.For(0, height, y =>
+                HorizontalRow(src, y * width, taps, dst.AsSpan(y * dstWidth * 3, dstWidth * 3)));
+            return dst;
+        }
+
+        ParallelSweep.For(0, width, line =>
         {
             for (int i = 0; i < length; i++)
             {
@@ -191,14 +255,10 @@ public static class Resample
                 {
                     float w = weights[t];
                     if (w == 0f) continue;
-                    int si = horizontally
-                        ? (line * width + (start + t)) * 3
-                        : ((start + t) * width + line) * 3;
+                    int si = ((start + t) * width + line) * 3;
                     r += src[si] * w; g += src[si + 1] * w; b += src[si + 2] * w;
                 }
-                int di = horizontally
-                    ? (line * dstWidth + i) * 3
-                    : (i * dstWidth + line) * 3;
+                int di = (i * dstWidth + line) * 3;
                 dst[di] = r; dst[di + 1] = g; dst[di + 2] = b;
             }
         });

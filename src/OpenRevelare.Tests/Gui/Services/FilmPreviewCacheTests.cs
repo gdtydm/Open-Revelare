@@ -188,6 +188,28 @@ public sealed class FilmPreviewCacheTests
     }
 
     [Fact]
+    public void Trimming_drops_curve_cache_first_and_rebuilds_the_same_image()
+    {
+        var cache = new FilmPreviewCache(() => 4L << 30, editByteLimit: 4L << 20);
+        using var cmm = new LittleCmsEngine();
+        var p = Parameters();
+        var source = Source();
+        RenderedFrame Render() => cache.Render(source, p, ColorPipelineVersion.ManagedV2, cmm, default);
+        var expected = Render();
+        long baseBytes = cache.ResidentBytes;
+        EqualRender(expected, Render());
+        Assert.True(cache.ResidentBytes > baseBytes);
+        cache.TrimTo(baseBytes);
+        Assert.Equal(baseBytes, cache.ResidentBytes);
+        EqualRender(expected, Render());
+        Assert.Equal(1, cache.Preparations);
+        cache.TrimTo(0);
+        Assert.Equal(0, cache.ResidentBytes);
+        EqualRender(expected, Render());
+        Assert.Equal(2, cache.Preparations);
+    }
+
+    [Fact]
     public void Source_identity_pipeline_clear_and_memory_pressure_prevent_reuse()
     {
         long? free = 2L << 30;
@@ -276,6 +298,52 @@ public sealed class FilmPreviewCacheTests
         EqualRender(Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm),
             cleared.Render(source, p, ColorPipelineVersion.ManagedV2, cmm, default));
         Assert.Equal(0, cleared.ResidentBytes);
+    }
+
+    [Theory]
+    [InlineData(0, false, false, "sRGB", false)]
+    [InlineData(1, true, false, "DisplayP3", false)]
+    [InlineData(2, false, true, "sRGB", true)]
+    [InlineData(3, true, true, "hdr", false)]
+    public void Negative_patch_matches_full_export_after_source_corrections(int turns, bool flipH, bool flipV,
+        string output, bool lut)
+    {
+        using var cmm = new LittleCmsEngine();
+        var source = Source();
+        var p = Parameters();
+        p.QuarterTurns = turns;
+        p.FlipH = flipH;
+        p.FlipV = flipV;
+        p.DistortionK1 = 0.02;
+        if (turns == 0)
+        {
+            p.CropRect = null;
+            p.DistortionK1 = 0;
+        }
+        p.OutputSpace = output == "hdr" ? "sRGB" : output;
+        p.HdrPeakNits = output == "hdr" ? 1000 : 0;
+        p.PrintLut = lut ? ":kodak-2383" : "";
+        p.Hsl = default(HslSettings).With(HslBand.Red, new HslAdjustment(0.4, 0.2, -0.1));
+        var negative = Pipeline.PrepareNegative(source, p);
+        var roi = new RegionRender.Roi(0.19, 0.13, 0.56, 0.48);
+        Assert.Null(Pipeline.RenderManagedNegativePatch(negative, p, roi, cmm)); // straighten interpolates
+        p.Rotation = 0;
+        foreach (var bounds in new[] { roi, new RegionRender.Roi(0, 0, 1, 1), new RegionRender.Roi(.99, .99, .01, .01) })
+        {
+            p.ExposureEv += .07;
+            var patch = Assert.IsType<RenderedRegion>(Pipeline.RenderManagedNegativePatch(negative, p, bounds, cmm));
+            var full = Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm);
+            var image = full.Pixels;
+            int x = (int)Math.Floor(bounds.X * image.Width), y = (int)Math.Floor(bounds.Y * image.Height);
+            int w = (int)Math.Ceiling((bounds.X + bounds.W) * image.Width) - x;
+            int h = (int)Math.Ceiling((bounds.Y + bounds.H) * image.Height) - y;
+            Assert.Equal(new RegionRender.Roi((double)x / image.Width, (double)y / image.Height,
+                (double)w / image.Width, (double)h / image.Height), patch.Realised);
+            var expected = new ImageBuffer(w, h);
+            for (int row = 0; row < h; row++)
+                Array.Copy(image.Data, ((row + y) * image.Width + x) * 3, expected.Data, row * w * 3, w * 3);
+            EqualRender(full.WithPixels(expected), patch.Frame);
+        }
     }
 
     private static Action<FrameParams>[] CreativeChanges() =>

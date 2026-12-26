@@ -66,7 +66,7 @@ public partial class MainViewModel
         NotifyProjectDependencies();
     }
 
-    private async void ScheduleRender(bool markEdit = true)
+    private async void ScheduleRender(bool markEdit = true, bool initialLoad = false)
     {
         CancelPreviewWarmup();
         if (_suppressRender || _previewLinear is null) return;
@@ -85,7 +85,10 @@ public partial class MainViewModel
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
         _renderCts = cts;
-        ScheduledRenderTask = RunScheduledRenderAsync(cts.Token);
+        // A first frame has no earlier image to display while waiting for edits to
+        // settle. Keep the debounce for subsequent navigation and control changes.
+        ScheduledRenderTask = initialLoad && _publishedPreviewKey is null
+            ? RunSettlingRenderAsync(cts.Token) : RunScheduledRenderAsync(cts.Token);
         await ScheduledRenderTask;
     }
 

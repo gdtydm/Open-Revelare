@@ -142,6 +142,27 @@ static int Run(string[] args)
         return 2;
     }
 
+    if (!flags.Any(f => f.StartsWith("print-", StringComparison.Ordinal)))
+    {
+        try
+        {
+            string output = opts["output"];
+            var container = OutputContainer(output);
+            if ((flags.Contains("decode-only") || flags.Contains("dump-preinv")) && container != PhotoExportContainer.Tiff)
+                throw new ArgumentException("Diagnostic images require a .tif or .tiff output.");
+            var inputs = new ExportInputs(opts.Where(pair => pair.Key is "input" or "lcc"
+                    or "decouple-cal-r" or "decouple-cal-g" or "decouple-cal-b"
+                    || pair.Key == "print-lut" && !PrintLuts.IsBuiltin(pair.Value))
+                .Select(pair => pair.Value));
+            inputs.RequireSeparate(output);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine("error: " + ex.Message);
+            return 2;
+        }
+    }
+
     TiffInputAssumption tiffInputAssumption;
     try
     {
@@ -627,6 +648,14 @@ static int Run(string[] args)
     }
 }
 
+static PhotoExportContainer OutputContainer(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+{
+    ".tif" or ".tiff" => PhotoExportContainer.Tiff,
+    ".jpg" or ".jpeg" => PhotoExportContainer.Jpeg,
+    ".heic" or ".heif" => PhotoExportContainer.Heic,
+    _ => throw new ArgumentException("Unsupported output extension. Use TIFF, JPEG or HEIC."),
+};
+
 static int ExportPhoto(Dictionary<string, string> opts, HashSet<string> flags,
     FrameParams cal, TiffInputAssumption tiffInputAssumption)
 {
@@ -646,13 +675,7 @@ static int ExportPhoto(Dictionary<string, string> opts, HashSet<string> flags,
                         + $"({working.Pixels.PixelCount / 1e6:F1} MP) in {tLoad:F1} ms");
 
         string outPath = opts["output"];
-        string ext = Path.GetExtension(outPath).ToLowerInvariant();
-        var container = ext switch
-        {
-            ".jpg" or ".jpeg" => PhotoExportContainer.Jpeg,
-            ".heic" or ".heif" => PhotoExportContainer.Heic,
-            _ => PhotoExportContainer.Tiff,
-        };
+        var container = OutputContainer(outPath);
         RenderedFrame? benchmarkMaster = null;
         if (opts.TryGetValue("bench", out var bn) && int.TryParse(bn, out int iters) && iters > 0)
         {

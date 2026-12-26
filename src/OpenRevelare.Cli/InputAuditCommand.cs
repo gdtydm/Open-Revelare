@@ -39,9 +39,7 @@ internal static class InputAuditCommand
                 ? Directory.GetFiles(input).Where(path => RasterInput.SupportedExtensions.Contains(
                     Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)).Order().ToArray()
                 : new[] { input };
-            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            if (paths.Any(path => comparer.Equals(Path.GetFullPath(path), Path.GetFullPath(output))))
-                throw new ArgumentException("The report must not overwrite a source file.");
+            new ExportInputs(paths).RequireSeparate(output);
             RawDecode.ClearSourceCache();
             var report = InputAudit.RunAsync(paths, new(Repeats: repeats, Workers: workers, CompareFull: compare,
                 MaxFullPixels: fullPixels, TiffAssumption: assumption), cancellation.Token).GetAwaiter().GetResult();

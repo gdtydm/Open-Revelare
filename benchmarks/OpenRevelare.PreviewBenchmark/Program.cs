@@ -8,6 +8,11 @@ using OpenRevelare.Gui.Models;
 using OpenRevelare.Gui.Services;
 using OpenRevelare.Presentation;
 
+if (args.FirstOrDefault() == "--photo")
+{
+    PhotoPreviewBenchmark.Run(args[1..]);
+    return;
+}
 if (args.FirstOrDefault() == "--phase2")
 {
     Phase2Benchmark.Run(args[1], args.ElementAtOrDefault(2));

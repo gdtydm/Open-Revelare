@@ -133,7 +133,7 @@ public partial class MainViewModel
             return WithPhotoSource(key, p, box, assumption, ct, retain: true, (source, boxed, reuseFilm) =>
             {
                 if (reuseFilm && FilmPreviewCacheEnabled && _filmPreviews.TryRenderNegativePreview(source, boxed,
-                    key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy))
+                    key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy, out _))
                     return HslMixer.PickBand(proxy, rect);
 
                 var positive = RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);

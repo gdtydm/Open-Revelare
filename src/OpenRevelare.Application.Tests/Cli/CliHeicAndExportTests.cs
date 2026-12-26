@@ -195,4 +195,23 @@ public sealed class CliHeicAndExportTests
         }
         return (process.ExitCode, await stdout + await stderr);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cli_refuses_input_overwrite_and_unsupported_containers_before_rendering(bool samePath)
+    {
+        var dir = Directory.CreateTempSubdirectory("cli-output-guard-");
+        try
+        {
+            string input = WriteInput(dir.FullName);
+            string output = samePath ? input : Path.Combine(dir.FullName, "photo.png");
+            if (!samePath) File.WriteAllText(output, "unrelated");
+            byte[] before = File.ReadAllBytes(output);
+            var result = await RunCli(["-i", input, "-o", output, "--input-linear"]);
+            Assert.Equal(2, result.Code);
+            Assert.Equal(before, File.ReadAllBytes(output));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
 }

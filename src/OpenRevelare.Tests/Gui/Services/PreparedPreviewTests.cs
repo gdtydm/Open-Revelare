@@ -14,6 +14,7 @@ public sealed class PreparedPreviewTests
 {
     [Theory]
     [InlineData(2L << 30, true)]
+    [InlineData(1536L << 20, false)]
     [InlineData(0L, false)]
     public async Task Idle_warmup_respects_memory_and_uses_resident_neighbour_parameters(long availableBytes, bool expectedWarmup)
     {

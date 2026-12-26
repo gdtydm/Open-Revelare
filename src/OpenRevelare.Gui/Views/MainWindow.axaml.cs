@@ -177,7 +177,14 @@ public partial class MainWindow : Window
         RollProgressOverlay.SizeChanged += (_, _) => UpdateRollProgressPlacement();
         WorkspaceScroll.ScrollChanged += (_, _) => UpdateRollProgressPlacement();
         Library.SizeChanged += (_, _) => UpdateRollProgressPlacement();
-        Opened += (_, _) => UpdateRollProgressPlacement();
+        var memoryCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        memoryCheck.Tick += (_, _) => Vm?.TrimIdlePreviewMemory();
+        Opened += (_, _) =>
+        {
+            UpdateRollProgressPlacement();
+            memoryCheck.Start();
+        };
+        Closed += (_, _) => memoryCheck.Stop();
         Library.OpenRequested += OnLibraryOpenRequested;
         Library.NewRollRequested += ImportNewRollAsync;
         Curves.CurvesChanged += (_, _) => PushCurves();

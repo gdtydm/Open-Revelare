@@ -45,7 +45,59 @@ public partial class MainViewModel
         GpuAcceleration.ReleasePreview();
     }
 
-    private (CachedPreviewData Data, RenderedRegion? Patch) PreparePhotoPreview(PreparedPreviewKey key, FrameParams p,
+    // Only the active decode may grow beyond the normal film/master budget.
+    internal static bool CanKeepPhotoSource(long bytes, long? free)
+    {
+        if (free is >= 0 and < (2L << 30)) return false;
+        long budget = Math.Clamp(free.GetValueOrDefault() / 8, PhotoPreviewCacheBytes, PhotoNegativeCacheBytes);
+        return bytes <= budget;
+    }
+
+    // Additional managed buffers (film, curves, corrected pixels and the zoom master)
+    // share a budget. The active decode has its own admission limit above. Keeping
+    // that decode through moderate pressure prevents a decode/evict cycle on every edit.
+    internal static long PhotoAuxiliaryBudget(long total, long? free)
+    {
+        long ceiling = Math.Min(total / 8, 2 * PhotoPreviewCacheBytes + PhotoNegativeCacheBytes);
+        if (free is null or < 0) return Math.Min(ceiling, PhotoNegativeCacheBytes);
+        return free < (1L << 30) ? 0 : Math.Min(ceiling, free.Value / 4);
+    }
+
+    // Called periodically while the window is open, including when editing is idle.
+    // Skip a busy lane instead of stalling the UI or disrupting a render in progress.
+    internal void TrimIdlePreviewMemory()
+    {
+        if (_disposed || _interacting || !_previewRenderLane.Wait(0)) return;
+        try
+        {
+            if (_previewAvailableBytes() is not long free || free < 0) return;
+            if (free < (2L << 30))
+            {
+                _previews.TrimToProtected();
+                _tiles.TrimResident();
+                _preparedPreviews.Clear();
+            }
+            if (free < (1L << 30))
+            {
+                // Only request a background collection after dropping a large active
+                // decode. An idle window must not trigger repeated collections.
+                bool large = Volatile.Read(ref _photoPreviewSource)?.Working.Pixels.PixelCount >= 12_000_000;
+                ClearPhotoPreviewBuffers();
+                if (large) ReleaseBulkBuffers();
+                return;
+            }
+
+            long budget = PhotoAuxiliaryBudget(SystemMemory.TotalBytes(), free);
+            var master = Volatile.Read(ref _photoPreviewMaster);
+            long masterBytes = (master?.Rendered.Pixels.PixelCount ?? 0) * 12L;
+            if (free < (2L << 30) || masterBytes + _filmPreviews.ResidentBytes > budget)
+                Volatile.Write(ref _photoPreviewMaster, null);
+            _filmPreviews.TrimTo(budget);
+        }
+        finally { _previewRenderLane.Release(); }
+    }
+
+    internal (CachedPreviewData Data, RenderedRegion? Patch) PreparePhotoPreview(PreparedPreviewKey key, FrameParams p,
         (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
         CancellationToken ct, bool retain, RegionRender.Roi? roi = null, bool useMetal = false)
     {
@@ -53,28 +105,32 @@ public partial class MainViewModel
         return WithPhotoSource(key, p, box, assumption, ct, retain, (source, boxed, reuseFilm) =>
         {
             (int W, int H)? photoSize = null;
+            RenderedRegion? patch = null;
             RenderedFrame Render()
             {
-                if (roi is null && reuseFilm && FilmPreviewCacheEnabled)
+                if (reuseFilm && FilmPreviewCacheEnabled)
                 {
                     // Resident Metal only needs preview-sized scratch. The export memory
                     // heuristic budgets several full-frame buffers for the fallback route.
                     if (_filmPreviews.TryRenderNegativePreview(source, boxed, key.Pipeline,
-                        ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy))
+                        ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy, out var corrected))
                     {
                         photoSize = RegionRender.DisplayedSize(source.Pixels.Width, source.Pixels.Height, boxed);
+                        if (roi is { } region)
+                            patch = Pipeline.RenderManagedNegativePatch(corrected, boxed, region, ColorManagement, ct);
                         return proxy;
                     }
 
-                    return WithPreviewFallbackMemory(source, () => _filmPreviews.RenderPreview(source, boxed,
-                        key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, useMetal, out photoSize));
+                    if (roi is null)
+                        return WithPreviewFallbackMemory(source, () => _filmPreviews.RenderPreview(source, boxed,
+                            key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, useMetal, out photoSize));
                 }
                 return RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);
             }
             RenderedFrame master = RenderTrace.Measure("preview.pipeline", Render);
             bool keepMaster = photoSize is null && retain && CanKeepPhotoMaster(master);
-            RenderedRegion? patch = roi is { } bounds && FitsPhotoPatch(bounds, master.Pixels.Width, master.Pixels.Height)
-                ? CropPhotoPatch(master, bounds) : null;
+            if (photoSize is null && roi is { } bounds && FitsPhotoPatch(bounds, master.Pixels.Width, master.Pixels.Height))
+                patch = CropPhotoPatch(master, bounds);
             var data = PrepareDisplayData(master, boxed, ct, preserveMaster: keepMaster);
             if (keepMaster)
                 Volatile.Write(ref _photoPreviewMaster, new PhotoMaster(key, master));
@@ -101,16 +157,18 @@ public partial class MainViewModel
                 RequireExportMemory(pixels * 48, ct);
                 source = DecodePhotoSource(key.Source, box, key.Pipeline, assumption);
                 ct.ThrowIfCancellationRequested();
-                long? free = _previewAvailableBytes();
-                long budget = OperatingSystem.IsMacOS() && GpuAcceleration.Mode != GpuAccelerationMode.Off
-                    && free is >= (5L << 30) ? PhotoNegativeCacheBytes : PhotoPreviewCacheBytes;
-                if (retain && source.Working.Pixels.PixelCount * 12L <= budget && free is not (>= 0 and < (2L << 30)))
+                if (retain && CanKeepPhotoSource(source.Working.Pixels.PixelCount * 12L, _previewAvailableBytes()))
                     Volatile.Write(ref _photoPreviewSource, source);
             }
 
             RequireExportMemory(source.Working.Pixels.PixelCount * 48L, ct);
-            return render(source.Working, PhotoParameters(source, p),
+            T result = render(source.Working, PhotoParameters(source, p),
                 retain && ReferenceEquals(source, Volatile.Read(ref _photoPreviewSource)));
+            ct.ThrowIfCancellationRequested();
+            key.Source.RequireCurrent();
+            key.Lut?.RequireCurrent();
+            CalibrationSources.RequireCurrent(p);
+            return result;
         });
     }
 
@@ -133,9 +191,14 @@ public partial class MainViewModel
         return new(rendered, scene, histogram, (master.Pixels.Width, master.Pixels.Height));
     }
 
-    private bool CanKeepPhotoMaster(RenderedFrame master) =>
-        master.Pixels.PixelCount * 12L <= PhotoPreviewCacheBytes
-        && _previewAvailableBytes() is not (>= 0 and < (3L << 30));
+    private bool CanKeepPhotoMaster(RenderedFrame master)
+    {
+        long bytes = master.Pixels.PixelCount * 12L;
+        if (bytes > PhotoPreviewCacheBytes) return false;
+        long? free = _previewAvailableBytes();
+        return free is not (>= 0 and < (3L << 30))
+            && bytes + _filmPreviews.ResidentBytes <= PhotoAuxiliaryBudget(SystemMemory.TotalBytes(), free);
+    }
 
     private RenderedFrame RenderPhotoMaster(WorkingFrame source, FrameParams p, ColorPipelineVersion pipeline,
         CancellationToken ct, SourceStamp? sourceStamp, bool reuseFilm)
@@ -153,7 +216,7 @@ public partial class MainViewModel
     private static readonly bool PreviewWarmupEnabled = Environment.GetEnvironmentVariable("OPENREVELARE_PREVIEW_WARMUP") != "0";
     private bool MayWarmPreview => PreviewWarmupEnabled && !_disposed && !_interacting && !_showingNegative && !_showingBeforeEdits
         && !_cropEditing && !RollAnalysisPending && !ShowProgress && _paramsLoaded
-        && _previewAvailableBytes() is not (>= 0 and < (1L << 30));
+        && _previewAvailableBytes() is not (>= 0 and < (2L << 30));
 
     private void SchedulePreviewWarmup() => PreviewWarmupTask = WarmPreviewAsync();
 

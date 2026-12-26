@@ -1860,9 +1860,11 @@ public partial class MainViewModel
             TiffInputAssumption tiffInputAssumption = _tiffInputAssumption;
             string rollTitle = _roll?.Title ?? "";
             string? projectPath = _roll?.ProjectPath;
-            var snapshot = projectPath is not null ? BuildProjectData() : null;
+            var snapshot = projectPath is not null ? BuildProjectData(includeHistory: false) : null;
+            var inputPaths = ExportInputPaths();
             var items = await Task.Run(() =>
             {
+                var inputs = new ExportInputs(inputPaths);
                 ExportFile.CleanupStale(folder);
                 var usedNames = ExportFile.NewReservations();
                 var reserved = ExportFile.NewReservations();
@@ -1873,6 +1875,7 @@ public partial class MainViewModel
                     string name = frame.Name;
                     for (int dup = 2; !usedNames.Add(name); dup++) name = Loc.F($"{frame.Name}_副本{dup - 1}");
                     string? output = ExportFile.Reserve(folder, name, opt.Extension, opt.Conflict, reserved);
+                    if (output is not null) inputs.RequireSeparate(output);
                     var frameOptions = opt.ForFrame(frame.Index);
                     FrameParams ep = ForExport(frame.Params, frameOptions);
                     SourceStamp? lutSource = PrintLuts.IsBuiltin(ep.PrintLut) || string.IsNullOrEmpty(ep.PrintLut)
@@ -1910,14 +1913,19 @@ public partial class MainViewModel
         var source = SourceStamp.Capture(sourcePath);
         if (output is not null && File.Exists(output) && opt.Conflict != ExportFile.ConflictPolicy.Overwrite)
             throw new IOException(Loc.T("目标文件已被其他操作创建，请移走文件后重试：") + output);
-        JpegIO.JpegFit? fit = ExportPhoto(sourcePath, box, ep, output!, opt,
+        JpegIO.JpegFit? Write(string target) => ExportPhoto(sourcePath, box, ep, target, opt,
             pipelineVersion, tiffInputAssumption, ct, source, lutSource);
+        if (opt.Conflict == ExportFile.ConflictPolicy.Overwrite) return DescribeFit(Write(output!));
+
+        // Keep the job's frozen name. Publish the finished encoder output without replacing
+        // a file created during rendering, just as for a collision detected before rendering.
+        JpegIO.JpegFit? fit = null;
+        ExportFile.Write(output!, stage => fit = Write(stage), overwrite: false);
         return DescribeFit(fit);
     }, ct));
 
-    private bool RestoreBatchJob(string projectPath)
+    private bool RestoreBatchJob((BatchExportStore.SavedJob State, Project.Data Snapshot, string? Blocked)? found)
     {
-        var found = BatchExportStore.Load(projectPath);
         LastBatchExportJob = null;
         if (found is null) return false;
         var (saved, snapshot, blocked) = found.Value;
@@ -1959,14 +1967,25 @@ public partial class MainViewModel
     public async Task RetryBatchExportAsync()
     {
         if (LastBatchExportJob is not { CanRetry: true } job) return;
-        if (job.ValidateRecovery?.Invoke() is { } blocked)
-        {
-            job.RecoveryBlockedReason = blocked;
-            StatusText = blocked;
-            return;
-        }
         if (!TryBeginLongTask(Loc.T("重试未完成的导出 …"), out var owner)) return;
-        try { await RunBatchExportAsync(job, owner.Token); }
+        try
+        {
+            if (await Task.Run(() => job.ValidateRecovery?.Invoke(), owner.Token) is { } blocked)
+            {
+                job.RecoveryBlockedReason = blocked;
+                StatusText = blocked;
+                return;
+            }
+            // Recovered jobs may predate source protection or point through a changed alias.
+            var paths = ExportInputPaths();
+            await Task.Run(() =>
+            {
+                var inputs = new ExportInputs(paths.Concat(job.Items.Select(i => i.SourcePath)));
+                foreach (var item in job.Items)
+                    if (item.OutputPath is { } output) inputs.RequireSeparate(output);
+            }, owner.Token);
+            await RunBatchExportAsync(job, owner.Token);
+        }
         catch (Exception ex) { StatusText = Loc.T("整卷导出失败：") + ex.Message; }
         finally { EndPhotoExport(owner); }
     }
@@ -2006,7 +2025,7 @@ public partial class MainViewModel
     /// expensive half (a pass over the whole roll), while laying them out and printing the
     /// surround is cheap — so restyling the sheet in the dialog must not come back through here.
     ///
-    /// On an HDR roll the pass renders each frame twice — SDR rendition and extended — so the
+    /// On an HDR roll the two renditions share the same physical preparation, so the
     /// dialog's HDR switch is a choice about the FILE and never sends the roll back through here.
     /// </summary>
     public async Task<ContactThumbs?> BuildContactThumbsAsync()
@@ -2023,67 +2042,57 @@ public partial class MainViewModel
             }).ToList();
             var sourcesSnapshot = new SourceSnapshot(frames.Select(f => f.Path));
             int done = 0, total = frames.Count;
-            var sources = new WorkingFrame[total];
-            var cellParams = new FrameParams[total];
             ColorPipelineVersion pipelineVersion = _colorPipelineVersion;
             TiffInputAssumption tiffInputAssumption = _tiffInputAssumption;
-            // Group cells by source and bound each shared decode to four preview buffers.
+            OutputTarget target = frames[0].Params.ResolvedOutputTarget;
+            bool extended = target.IsExtended && pipelineVersion == ColorPipelineVersion.ManagedV2;
+            var sdr = new ImageBuffer[total];
+            var hdr = extended ? new ImageBuffer[total] : null;
+
+            // Finish each batch before decoding the next. Only the smaller sheet cells
+            // live for the whole roll. Index by original position even for split sources.
             foreach (var group in Enumerable.Range(0, total).GroupBy(i => frames[i].Path,
                 OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
             {
-                ct.ThrowIfCancellationRequested();
-                int[] indices = group.ToArray();
-                if (indices.Length > 1)
-                {
-                    foreach (int[] batch in indices.Chunk(4))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var entries = await PreviewBatchAsync(group.Key, batch.Select(i => frames[i].Box).ToArray(),
-                            pipelineVersion, tiffInputAssumption).WaitAsync(ct);
-                        for (int k = 0; k < batch.Length; k++)
-                        {
-                            int i = batch[k];
-                            sources[i] = entries[k].Working;
-                            cellParams[i] = ForRegion(frames[i].Params, frames[i].Frame, frames[i].Box, sources[i].Pixels);
-                            ReportLongTask(Loc.F($"印样 {++done}/{total} …"));
-                        }
-                    }
-                }
-                else
-                    foreach (int i in indices)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        sources[i] = (await PreviewAsync(frames[i].Path, frames[i].Box,
-                            pipelineVersion, tiffInputAssumption).WaitAsync(ct)).Working;
-                        cellParams[i] = ForRegion(frames[i].Params, frames[i].Frame, frames[i].Box, sources[i].Pixels);
-                        ReportLongTask(Loc.F($"印样 {++done}/{total} …"));
-                    }
-            }
-
-            // The roll's target, off the params the cells are rendered with. A LegacyV1 roll
-            // ignores its peak (D-013) and would come back normalized, so it gets no extended set.
-            OutputTarget target = cellParams[0].ResolvedOutputTarget;
-            bool extended = target.IsExtended && pipelineVersion == ColorPipelineVersion.ManagedV2;
-            ContactThumbs thumbs = await Task.Run(() =>
-            {
-                var sdr = new List<ImageBuffer>(total);
-                var hdr = extended ? new List<ImageBuffer>(total) : null;
-                for (int i = 0; i < total; i++)
+                foreach (int[] batch in group.Chunk(4))
                 {
                     ct.ThrowIfCancellationRequested();
-                    CalibrationSources.RequireCurrent(cellParams[i]);
-                    WorkingFrame source = sources[i].WithPixels(
-                        Resample.Box(sources[i].Pixels, 900));
-                    RenderedFrame master = Pipeline.Render(source, cellParams[i], pipelineVersion, ColorManagement);
-                    RenderedFrame companion = extended
-                        ? HdrGainMap.ColourMatchedSdrBase(Pipeline.Render(source, cellParams[i].SdrRendition(),
-                            pipelineVersion, ColorManagement), master, ColorSpaces.Srgb)
-                        : master;
-                    sdr.Add(companion.Pixels);
-                    hdr?.Add(master.Pixels);
+                    PreviewCache.Entry[] entries = batch.Length == 1
+                        ? [await PreviewAsync(group.Key, frames[batch[0]].Box, pipelineVersion, tiffInputAssumption).WaitAsync(ct)]
+                        : await PreviewBatchAsync(group.Key, batch.Select(i => frames[i].Box).ToArray(),
+                            pipelineVersion, tiffInputAssumption).WaitAsync(ct);
+                    var cells = batch.Select((i, k) =>
+                    {
+                        var frame = frames[i];
+                        var working = entries[k].Working;
+                        return (Index: i, Source: working, Params: ForRegion(frame.Params, frame.Frame, frame.Box, working.Pixels));
+                    }).ToArray();
+                    await Task.Run(() =>
+                    {
+                        foreach (var (i, working, p) in cells)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            CalibrationSources.RequireCurrent(p);
+                            WorkingFrame source = working.WithPixels(Resample.Box(working.Pixels, 900));
+                            if (hdr is not null && p.ResolvedOutputTarget.IsExtended && p.OutputIntent != OutputIntent.None)
+                            {
+                                var pair = Pipeline.RenderHdrWithSdrBase(source, p, ColorManagement, ColorSpaces.Srgb, ct);
+                                sdr[i] = pair.SdrBase.Pixels;
+                                hdr[i] = pair.Master.Pixels;
+                            }
+                            else
+                            {
+                                var master = Pipeline.Render(source, p, pipelineVersion, ColorManagement);
+                                sdr[i] = master.Pixels;
+                                if (hdr is not null) hdr[i] = master.Pixels;
+                            }
+                        }
+                    }, ct);
+                    done += batch.Length;
+                    ReportLongTask(Loc.F($"印样 {done}/{total} …"));
                 }
-                return new ContactThumbs(sdr, hdr, target);
-            });
+            }
+            var thumbs = new ContactThumbs(sdr, hdr, target);
             ct.ThrowIfCancellationRequested();
             sourcesSnapshot.RequireCurrent();
             StatusText = Loc.F($"印样已生成（{total} 帧）");
@@ -2109,6 +2118,8 @@ public partial class MainViewModel
         CancellationToken ct = owner.Token;
         try
         {
+            var inputs = ExportInputPaths();
+            await Task.Run(() => new ExportInputs(inputs).RequireSeparate(path), ct);
             var notes = Notes.Clone();
             var opt = new SheetComposer.Options { Style = style, Aspect = aspect, Orientation = orient };
             int gridLimit = SheetComposer.ExportGridLimit(thumbs.Sdr, opt, size);

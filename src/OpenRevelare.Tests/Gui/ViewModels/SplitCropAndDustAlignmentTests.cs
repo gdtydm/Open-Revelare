@@ -400,6 +400,35 @@ public sealed class SplitCropAndDustAlignmentTests
     }
 
     [Fact]
+    public async Task Changing_repair_engine_republishes_an_unchanged_dust_review_mask()
+    {
+        using var strip = new TestStrip(0);
+        var image = new ImageBuffer(100, 80);
+        Array.Fill(image.Data, .45f);
+        await strip.Load(image, [Full]);
+        var vm = strip.Vm;
+        var old = DustMask.OptionalRepair;
+        try
+        {
+            DustMask.OptionalRepair = null;
+            vm.SetDustReviewPreview(new DustMask(100, 80, Full, [new(40, 50, 51)]));
+            await vm.ScheduledRenderTask.WaitAsync(TimeSpan.FromSeconds(10));
+            var before = Field<RenderedFrame>(vm, "_previewRenderedFrame").Pixels;
+            DustMask.OptionalRepair = (() => true, 0, (buffer, targets, _) =>
+            {
+                foreach (int i in targets) Array.Fill(buffer.Data, .01f, i * 3, 3);
+            });
+            vm.RefreshDustRepair();
+            await vm.ScheduledRenderTask.WaitAsync(TimeSpan.FromSeconds(10));
+            var after = Field<RenderedFrame>(vm, "_previewRenderedFrame").Pixels;
+            int sample = (40 * 100 + 50) * 3;
+            Assert.NotEqual(before.Data[sample], after.Data[sample]);
+            Assert.Equal(before.Data[0], after.Data[0]);
+        }
+        finally { DustMask.OptionalRepair = old; }
+    }
+
+    [Fact]
     public void Local_radius_can_exceed_the_project_limit_on_a_narrow_box()
     {
         Rect box = (.25, 0, .025, 1);
