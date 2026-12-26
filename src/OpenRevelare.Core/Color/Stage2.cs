@@ -59,13 +59,11 @@ public static class Stage2
         // ManagedV2 uses ApplyManagedAfterTargetEncoding below, which states that boundary
         // explicitly and does not apply the private curve gamma a second time.
         if (cal.DisplayReferredStage2)
-        {
             ApplyDisplayReferred(d, cal, output);
-            return;
-        }
-
-        ApplyOperationChain(d, cal, output, encodeExit, curvesAlreadyEncoded: false,
-                            preserveColourHeadroom: false);
+        else
+            ApplyOperationChain(d, cal, output, encodeExit, curvesAlreadyEncoded: false,
+                preserveColourHeadroom: false);
+        HslMixer.Apply(d, cal);
     }
 
     /// <param name="rangeTop">The encoded value the RANGE-DEFINED ops span up to: 1 on an SDR
@@ -81,7 +79,9 @@ public static class Stage2
         bool encodeExit,
         bool curvesAlreadyEncoded,
         float rangeTop = 1f,
-        bool preserveColourHeadroom = true)
+        bool preserveColourHeadroom = true,
+        bool includeBeforeCurves = true,
+        bool includeCurvesAndSaturation = true)
     {
         if (!float.IsFinite(rangeTop) || rangeTop < 1f)
             throw new ArgumentOutOfRangeException(nameof(rangeTop), rangeTop, "The range top must be finite and at least 1.");
@@ -99,7 +99,14 @@ public static class Stage2
         Stage2OpPlan plan = Stage2OpPlan.From(cal);
         Stage2LightScaling light = plan.LightScaling;
 
-        if (!plan.HasAnyOp)
+        bool whiteBalance = includeBeforeCurves && light.DoWhiteBalance;
+        bool exposure = includeBeforeCurves && light.DoExposure;
+        bool levels = includeBeforeCurves && plan.DoLevels;
+        bool contrast = includeBeforeCurves && plan.DoContrast;
+        bool highlightsShadows = includeBeforeCurves && plan.DoHighlightsShadows;
+        bool curves = includeCurvesAndSaturation && plan.DoCurves;
+        bool saturation = includeCurvesAndSaturation && plan.DoSaturation;
+        if (!(whiteBalance || exposure || levels || contrast || highlightsShadows || curves || saturation))
         {
             if (encodeExit) OutputRender.Encode(d, output);
             return;
@@ -118,10 +125,10 @@ public static class Stage2
                 float r = d[b], g = d[b + 1], bl = d[b + 2];
 
                 // 1 — white balance gains
-                if (light.DoWhiteBalance) { r *= light.Wb0; g *= light.Wb1; bl *= light.Wb2; }
+                if (whiteBalance) { r *= light.Wb0; g *= light.Wb1; bl *= light.Wb2; }
 
                 // 2 — exposure (clamps negatives, as the standalone op did)
-                if (light.DoExposure)
+                if (exposure)
                 {
                     r *= light.ExposureGain; g *= light.ExposureGain; bl *= light.ExposureGain;
                     if (r < 0.0f) r = 0.0f;
@@ -132,7 +139,7 @@ public static class Stage2
                 // 3 — levels. Black and white are SDR's 0 and 1 on every target: the affine
                 // continues above 1 on an extended range, so the white slider still moves the
                 // HDR highlights, but it does not re-anchor to the headroom (D-036).
-                if (plan.DoLevels)
+                if (levels)
                 {
                     if (extended)
                     {
@@ -154,7 +161,7 @@ public static class Stage2
                 // 0.15/0.12/0.10 became 0.07/0.03/0.008, red nine times blue, which is the
                 // red/blue blow-out D-032 was seen to produce on an HDR panel. Anchored at SDR
                 // mid-grey the shadows and mid-tones grade exactly as in SDR (D-036).
-                if (plan.DoContrast)
+                if (contrast)
                 {
                     if (extended)
                     {
@@ -174,7 +181,7 @@ public static class Stage2
                 // [0, rangeTop]: on an SDR target that is [0,1] and this is the original op, on an
                 // extended target the top is the encoded headroom, so the highlights slider
                 // reaches the highlights above SDR white (the reason D-032 gave the ops a range).
-                if (plan.DoHighlightsShadows)
+                if (highlightsShadows)
                 {
                     float lum = luma.Of(r, g, bl);
                     float lumaC = lum < 0.0f ? 0.0f : (lum > rangeTop ? rangeTop : lum);
@@ -223,7 +230,7 @@ public static class Stage2
                 //
                 // Negatives are still floored: Pow of a negative base is NaN, and a negative here
                 // means the colour left the gamut entirely, which the output stage handles.
-                if (plan.DoCurves)
+                if (curves)
                 {
                     float rn = r / rangeTop, gn = g / rangeTop, bn = bl / rangeTop;
                     float kr = rn > 1.0f ? r : 0.0f, kg = gn > 1.0f ? g : 0.0f, kb = bn > 1.0f ? bl : 0.0f;
@@ -275,7 +282,7 @@ public static class Stage2
                 }
 
                 // 7 — saturation
-                if (plan.DoSaturation)
+                if (saturation)
                 {
                     float lum = luma.Of(r, g, bl);
                     r = lum + (r - lum) * plan.SaturationFactor;
@@ -329,6 +336,7 @@ public static class Stage2
     public static bool HasDisplayReferredAdjustments(FrameParams cal)
     {
         ArgumentNullException.ThrowIfNull(cal);
+        if (cal.HasHslAdjustments) return true;
         if ((cal.BlackPoint != 0.0 || cal.WhitePoint != 1.0) && cal.BlackPoint < cal.WhitePoint) return true;
         if (cal.Contrast != 0.0 || cal.Highlights != 0.0 || cal.Shadows != 0.0 || cal.Saturation != 0.0) return true;
         bool ends = cal.CurveHasEndpoints;
@@ -437,14 +445,16 @@ public static class Stage2
         });
 
         FrameParams perceptual = Stage2LightScaling.WithoutLightScaling(cal);
+        float rangeTop = Srgb.LinearToSrgbExtended(headroom);
         ApplyOperationChain(
             d,
             perceptual,
             ColorSpaces.LinearExtendedSrgb,
             encodeExit: false,
             curvesAlreadyEncoded: true,
-            rangeTop: Srgb.LinearToSrgbExtended(headroom),
+            rangeTop: rangeTop,
             preserveColourHeadroom: true);
+        HslMixer.Apply(d, cal, rangeTop);
 
         ParallelSweep.Over(d.Length, (from, to) =>
         {
@@ -468,6 +478,27 @@ public static class Stage2
         ArgumentNullException.ThrowIfNull(d);
         ArgumentNullException.ThrowIfNull(cal);
 
+        ApplyManagedSdrLightScaling(d, cal, output);
+        ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: true, includeCurvesAndSaturation: true);
+        NormalizeManagedSdr(d);
+        HslMixer.Apply(d, cal);
+    }
+
+    internal static void PrepareManagedSdrCurves(float[] d, FrameParams cal, ColorSpaceDef output)
+    {
+        ApplyManagedSdrLightScaling(d, cal, output);
+        ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: true, includeCurvesAndSaturation: false);
+    }
+
+    internal static void ApplyPreparedManagedSdrCurves(float[] d, FrameParams cal, ColorSpaceDef output)
+    {
+        ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: false, includeCurvesAndSaturation: true);
+        NormalizeManagedSdr(d);
+        HslMixer.Apply(d, cal);
+    }
+
+    private static void ApplyManagedSdrLightScaling(float[] d, FrameParams cal, ColorSpaceDef output)
+    {
         // Slides apply viewing exposure once, in linear light before the output transform.
         Stage2LightScaling light = Stage2LightScaling.From(cal);
         if (light.HasAny)
@@ -499,18 +530,20 @@ public static class Stage2
             });
             OutputRender.Encode(d, output);
         }
+    }
 
+    private static void ApplyManagedSdrPerceptual(float[] d, FrameParams cal, ColorSpaceDef output,
+        bool includeBeforeCurves, bool includeCurvesAndSaturation)
+    {
         FrameParams perceptual = Stage2LightScaling.WithoutLightScaling(cal);
-        ApplyOperationChain(
-            d,
-            perceptual,
-            output,
-            encodeExit: false,
-            curvesAlreadyEncoded: true,
-            // SDR ManagedV2 deliberately keeps the carrier open during all Display operations.
-            // The final presentation bound below is the first place that resolves overshoot.
-            preserveColourHeadroom: false);
+        // Keep the SDR carrier open through the perceptual operations. Normalize at the end.
+        ApplyOperationChain(d, perceptual, output, encodeExit: false, curvesAlreadyEncoded: true,
+            preserveColourHeadroom: false, includeBeforeCurves: includeBeforeCurves,
+            includeCurvesAndSaturation: includeCurvesAndSaturation);
+    }
 
+    private static void NormalizeManagedSdr(float[] d)
+    {
         ParallelSweep.Over(d.Length, (from, to) =>
         {
             for (int index = from; index < to; index++)
@@ -623,7 +656,8 @@ public static class Stage2
 
         // ── Stage B: output space ────────────────────────────────────────────────
         FrameParams perceptual = Stage2LightScaling.WithoutLightScaling(cal);
-        ApplyChain(d, perceptual, output, encodeExit: false);   // already encoded; no exit TRC
+        ApplyOperationChain(d, perceptual, output, encodeExit: false, curvesAlreadyEncoded: false,
+            preserveColourHeadroom: false);
 
         // Final clamp. In the old chain the sRGB exit TRC came LAST and quietly bounded
         // everything; here the encoding happens before the perceptual ops, so an op that

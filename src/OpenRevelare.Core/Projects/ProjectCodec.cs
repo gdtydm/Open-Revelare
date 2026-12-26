@@ -82,6 +82,7 @@ internal static class ProjectCodec
         {
             SourcePath = f.SourcePath, IsVirtual = f.IsVirtual, LccEnabled = f.LccEnabled,
             SourceFingerprint = f.SourceFingerprint, Params = f.Params.Clone(),
+            EditVersions = f.EditVersions.Select(v => v with { Params = v.Params.Clone() }).ToArray(),
         }).ToList(),
     };
 
@@ -223,13 +224,26 @@ internal static class ProjectCodec
     // ── frame ───────────────────────────────────────────────────────────────────
     private static JsonObject SerFrame(Project.Frame e)
     {
-        // An original can be deliberately replaced during editing. A new save describes that
-        // current source; retain the previous evidence only while the source is unavailable.
+        // A new save describes the current source. Retain old evidence while it is unavailable.
         e.SourceFingerprint = SourceFingerprint.TryCapture(e.SourcePath) ?? e.SourceFingerprint;
-        FrameParams p = e.Params;
+        JsonObject o = SerParams(e.Params, e);
+        o["is_virtual"] = e.IsVirtual;
+        o["source_path"] = e.SourcePath;
+        o["source_fingerprint"] = e.SourceFingerprint;
+        if (e.AllowLegacySplitInference && !e.Params.IsSplitFrame && e.Params.SplitCell is null)
+        {
+            o.Remove("is_split_frame");
+            o.Remove("split_cell");
+        }
+        if (e.EditVersions.Count > 0) SerEditVersions(o, e);
+        return o;
+    }
+
+    private static JsonObject SerParams(FrameParams p, Project.Frame? frame = null)
+    {
         var o = new JsonObject
         {
-            ["filename"] = System.IO.Path.GetFileName(e.SourcePath),
+            ["filename"] = frame is null ? null : Path.GetFileName(frame.SourcePath),
             // FilmBase calibration
             ["t_base"] = Arr(p.TBase),
             // ── 反相的六个自由度，就这两行 ──────────────────────────────────────
@@ -266,13 +280,7 @@ internal static class ProjectCodec
             ["sprocket_threshold"] = p.SprocketThreshold,
             ["dust_enabled"] = p.DustEnabled,
             ["dust_spots"] = DustSpots(p.DustSpots),
-            ["automatic_dust_mask"] = p.AutomaticDustMask is { } dust ? new JsonObject
-            {
-                ["width"] = dust.Width,
-                ["height"] = dust.Height,
-                ["bounds"] = new JsonArray(dust.Bounds.X, dust.Bounds.Y, dust.Bounds.W, dust.Bounds.H),
-                ["runs"] = dust.Encode(),
-            } : null,
+            ["automatic_dust_mask"] = frame is not null && p.AutomaticDustMask is { } dust ? SerDustMask(dust) : null,
             ["lensfun_override"] = null, // reserved for legacy Python project compatibility
             ["embedded_lens"] = p.EmbeddedLens is null ? null : JsonSerializer.SerializeToNode(p.EmbeddedLens),
             ["lensfun_calibration"] = p.Lensfun is null ? null : JsonSerializer.SerializeToNode(p.Lensfun),
@@ -283,59 +291,129 @@ internal static class ProjectCodec
             ["vignette_amount"] = p.VignetteAmount,
             ["vignette_falloff"] = p.VignetteFalloff,
             ["distortion_k1"] = p.DistortionK1,
-            ["lcc_enabled"] = e.LccEnabled ?? p.LccFlatField != null,
+            ["lcc_enabled"] = frame?.LccEnabled ?? p.LccFlatField != null,
             ["monochrome"] = p.Monochrome,
             ["is_positive_film"] = p.IsPositiveFilm,
             ["positive_calibrated"] = p.PositiveCalibrated,
             ["positive_white_reference"] = p.PositiveWhiteReferenceSet,
             ["positive_black_reference"] = p.PositiveBlackReferenceSet,
-            // SceneBase adjustments
-            ["wb_gains"] = Arr(p.WbGains),
-            ["exposure_ev"] = p.ExposureEv,
-            ["black_point"] = p.BlackPoint,
-            ["white_point"] = p.WhitePoint,
-            ["contrast"] = p.Contrast,
-            ["highlights"] = p.Highlights,
-            ["shadows"] = p.Shadows,
-            ["saturation"] = p.Saturation,
-            ["curve_points_m"] = Pts(p.CurvePointsM),
-            ["curve_points_r"] = Pts(p.CurvePointsR),
-            ["curve_points_g"] = Pts(p.CurvePointsG),
-            ["curve_points_b"] = Pts(p.CurvePointsB),
-            ["curve_preserve_hue"] = p.CurvePreserveHue,
-            ["curve_has_endpoints"] = p.CurveHasEndpoints,
-            // Geometry
-            ["auto_crop_review"] = p.AutoCropReviewReason,
-            ["auto_crop_recovery"] = p.AutoCropRecovery is null ? null : JsonSerializer.SerializeToNode(p.AutoCropRecovery),
-            ["crop_rect"] = p.CropRect is { } c ? new JsonArray(c.X, c.Y, c.W, c.H) : null,
-            // The frame's cell of a split strip, which its crop overwrites and so cannot imply.
-            // Reopening a roll has to restore it or a broadcast crop would collapse the copies.
-            ["split_cell"] = p.SplitCell is { } sc ? new JsonArray(sc.X, sc.Y, sc.W, sc.H) : null,
-            ["is_split_frame"] = p.IsSplitFrame,
-            ["split_rects"] = null,                          // legacy Python key; unused here
-            ["rotation"] = p.Rotation,
-            ["quarter_turns"] = p.QuarterTurns,
-            ["flip_h"] = p.FlipH,
-            ["flip_v"] = p.FlipV,
-            // Frame-level annotation (metadata only; not modelled in the C# UI)
-            ["shot_date"] = "", ["shot_place"] = "", ["lens_model"] = "", ["frame_note"] = "",
-            // Structure
-            ["is_virtual"] = e.IsVirtual,
-            ["source_path"] = e.SourcePath,
-            ["source_fingerprint"] = e.SourceFingerprint,
         };
-
-        // Library metadata edits can round-trip an old project before the editor has
-        // inferred its split cells. Preserve the absent keys until the roll is opened.
-        if (e.AllowLegacySplitInference && !p.IsSplitFrame && p.SplitCell is null)
+        WriteScene(o, p);
+        o["auto_crop_review"] = p.AutoCropReviewReason;
+        o["auto_crop_recovery"] = p.AutoCropRecovery is null ? null : JsonSerializer.SerializeToNode(p.AutoCropRecovery);
+        o["crop_rect"] = p.CropRect is { } c ? new JsonArray(c.X, c.Y, c.W, c.H) : null;
+        // A split cell identifies the source region independently of the applied crop.
+        o["split_cell"] = p.SplitCell is { } sc ? new JsonArray(sc.X, sc.Y, sc.W, sc.H) : null;
+        o["is_split_frame"] = p.IsSplitFrame;
+        if (frame is not null) o["split_rects"] = null; // Legacy Python key
+        o["rotation"] = p.Rotation;
+        o["quarter_turns"] = p.QuarterTurns;
+        o["flip_h"] = p.FlipH;
+        o["flip_v"] = p.FlipV;
+        if (frame is null)
         {
-            o.Remove("is_split_frame");
-            o.Remove("split_cell");
+            o.Remove("filename");
+            o.Remove("automatic_dust_mask");
+            o.Remove("lcc_enabled");
+        }
+        else
+        {
+            o["shot_date"] = "";
+            o["shot_place"] = "";
+            o["lens_model"] = "";
+            o["frame_note"] = "";
         }
         return o;
     }
 
-    private static Project.Frame DesFrame(JsonObject d)
+    internal static void WriteScene(JsonObject o, FrameParams p)
+    {
+        o["wb_gains"] = Arr(p.WbGains);
+        o["exposure_ev"] = p.ExposureEv;
+        o["black_point"] = p.BlackPoint;
+        o["white_point"] = p.WhitePoint;
+        o["contrast"] = p.Contrast;
+        o["highlights"] = p.Highlights;
+        o["shadows"] = p.Shadows;
+        o["saturation"] = p.Saturation;
+        if (p.Hsl != default)
+        {
+            var mixer = new JsonObject();
+            foreach (var band in Enum.GetValues<HslBand>())
+            {
+                var edit = p.Hsl[band];
+                if (edit != default)
+                    mixer[band.ToString().ToLowerInvariant()] = Arr([edit.Hue, edit.Saturation, edit.Lightness]);
+            }
+            o["hsl"] = mixer;
+        }
+        o["curve_points_m"] = Pts(p.CurvePointsM);
+        o["curve_points_r"] = Pts(p.CurvePointsR);
+        o["curve_points_g"] = Pts(p.CurvePointsG);
+        o["curve_points_b"] = Pts(p.CurvePointsB);
+        o["curve_preserve_hue"] = p.CurvePreserveHue;
+        o["curve_has_endpoints"] = p.CurveHasEndpoints;
+    }
+
+    private static void SerEditVersions(JsonObject frame, Project.Frame source)
+    {
+        var masks = new JsonArray();
+        var ids = new Dictionary<(string, int, int, (double, double, double, double)), int>();
+        if (FrameEditVersion.MaskKey(source.Params.AutomaticDustMask) is { } active)
+            ids.Add(active, -1);
+        var versions = new JsonArray();
+        foreach (FrameEditVersion version in source.EditVersions)
+        {
+            JsonObject entry = SerParams(version.Params);
+            entry["name"] = version.Name;
+            entry["date"] = version.CreatedAt;
+            // Share the encoded mask across versions that differ only in other adjustments.
+            if (version.Params.AutomaticDustMask is { } mask && FrameEditVersion.MaskKey(mask) is { } key)
+            {
+                if (!ids.TryGetValue(key, out int index))
+                {
+                    index = masks.Count;
+                    ids.Add(key, index);
+                    masks.Add(SerDustMask(mask));
+                }
+                entry["dust_mask_ref"] = index;
+            }
+            versions.Add(entry);
+        }
+        frame["edit_versions"] = versions;
+        if (masks.Count > 0) frame["edit_dust_masks"] = masks;
+    }
+
+    private static JsonObject SerDustMask(DustMask dust) => new()
+    {
+        ["width"] = dust.Width,
+        ["height"] = dust.Height,
+        ["bounds"] = new JsonArray(dust.Bounds.X, dust.Bounds.Y, dust.Bounds.W, dust.Bounds.H),
+        ["runs"] = dust.Encode(),
+    };
+
+    private static FrameEditVersion[] DesEditVersions(JsonObject frame, FrameParams current)
+    {
+        if (frame["edit_versions"] is not JsonArray versions) return [];
+        var masks = (frame["edit_dust_masks"] as JsonArray)?.Select(ReadAutomaticDustMask).ToArray() ?? [];
+        var result = new List<FrameEditVersion>();
+        foreach (var entry in versions.OfType<JsonObject>())
+        {
+            FrameParams state = DesParams(entry);
+            if (entry["dust_mask_ref"]?.GetValue<int>() is { } index)
+                state.AutomaticDustMask = index switch
+                {
+                    -1 => current.AutomaticDustMask ?? throw new FormatException("Missing frame dust mask."),
+                    >= 0 when index < masks.Length => masks[index],
+                    _ => throw new FormatException("Invalid edit history dust mask reference."),
+                };
+            result.Add(new FrameEditVersion(entry["name"]?.GetValue<string>(),
+                entry["date"]?.GetValue<DateTimeOffset>() ?? default, state));
+        }
+        return result.ToArray();
+    }
+
+    private static FrameParams DesParams(JsonObject d)
     {
         var p = new FrameParams
         {
@@ -392,22 +470,6 @@ internal static class ProjectCodec
             LensCorrectionDiagnostic = Str(d, "lens_correction_diagnostic", ""),
             LensCorrectionOrigin = Str(d, "lens_correction_origin", ""),
             LensCorrectionHasVignette = Bool(d, "lens_correction_has_vignette", false),
-            WbGains = Vec3(d, "wb_gains", 1, 1, 1),
-            ExposureEv = Dbl(d, "exposure_ev", 0.0),
-            BlackPoint = Dbl(d, "black_point", 0.0),
-            WhitePoint = Dbl(d, "white_point", 1.0),
-            Contrast = Dbl(d, "contrast", 0.0),
-            Highlights = Dbl(d, "highlights", 0.0),
-            Shadows = Dbl(d, "shadows", 0.0),
-            Saturation = Dbl(d, "saturation", 0.0),
-            CurvePointsM = DesPts(d["curve_points_m"]),
-            CurvePointsR = DesPts(d["curve_points_r"]),
-            CurvePointsG = DesPts(d["curve_points_g"]),
-            CurvePointsB = DesPts(d["curve_points_b"]),
-            CurvePreserveHue = Bool(d, "curve_preserve_hue", true),
-            // Absent in projects written before endpoints were draggable: those curves have
-            // interior points only and must keep ramping into the corners.
-            CurveHasEndpoints = Bool(d, "curve_has_endpoints", false),
             AutoCropReviewReason = Str(d,"auto_crop_review",""),
             AutoCropRecovery = d["auto_crop_recovery"]?.Deserialize<AutoCropRecovery>(),
             CropRect = DesRect(d["crop_rect"]),
@@ -420,6 +482,41 @@ internal static class ProjectCodec
         if (d.ContainsKey("is_split_frame"))
             p.IsSplitFrame = Bool(d, "is_split_frame", false);
         ProjectMigrations.RebaseToNeutral(d, p);
+        ReadScene(d, p);
+        return p;
+    }
+
+    internal static void ReadScene(JsonObject d, FrameParams p)
+    {
+        p.WbGains = Vec3(d, "wb_gains", 1, 1, 1);
+        p.ExposureEv = Dbl(d, "exposure_ev", 0.0);
+        p.BlackPoint = Dbl(d, "black_point", 0.0);
+        p.WhitePoint = Dbl(d, "white_point", 1.0);
+        p.Contrast = Dbl(d, "contrast", 0.0);
+        p.Highlights = Dbl(d, "highlights", 0.0);
+        p.Shadows = Dbl(d, "shadows", 0.0);
+        p.Saturation = Dbl(d, "saturation", 0.0);
+        p.Hsl = default;
+        if (d["hsl"] is JsonObject mixer)
+        {
+            foreach (var band in Enum.GetValues<HslBand>())
+            {
+                var values = Vec3(mixer, band.ToString().ToLowerInvariant(), 0, 0, 0);
+                p.Hsl = p.Hsl.With(band, new(values[0], values[1], values[2]));
+            }
+        }
+        p.CurvePointsM = DesPts(d["curve_points_m"]);
+        p.CurvePointsR = DesPts(d["curve_points_r"]);
+        p.CurvePointsG = DesPts(d["curve_points_g"]);
+        p.CurvePointsB = DesPts(d["curve_points_b"]);
+        p.CurvePreserveHue = Bool(d, "curve_preserve_hue", true);
+        // Older curves only store interior points.
+        p.CurveHasEndpoints = Bool(d, "curve_has_endpoints", false);
+    }
+
+    private static Project.Frame DesFrame(JsonObject d)
+    {
+        FrameParams p = DesParams(d);
         // lcc_enabled is stored, but the flat-field object is roll-level and re-baked by the loader.
         string src = d["source_path"]?.GetValue<string>() ?? Str(d, "filename", "");
         return new Project.Frame
@@ -428,6 +525,7 @@ internal static class ProjectCodec
             AllowLegacySplitInference = !d.ContainsKey("is_split_frame") && !d.ContainsKey("split_cell"),
             LccEnabled = d["lcc_enabled"]?.GetValue<bool>(),
             SourceFingerprint = d["source_fingerprint"]?.GetValue<string>(),
+            EditVersions = DesEditVersions(d, p),
         };
     }
 

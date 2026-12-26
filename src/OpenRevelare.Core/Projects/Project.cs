@@ -52,6 +52,7 @@ public static class Project
         public bool? LccEnabled;
         public string? SourceFingerprint;
         public FrameParams Params = new();
+        public IReadOnlyList<FrameEditVersion> EditVersions = [];
     }
 
     public sealed class Data

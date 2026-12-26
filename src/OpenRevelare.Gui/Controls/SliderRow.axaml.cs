@@ -9,9 +9,7 @@ namespace OpenRevelare.Gui.Controls;
 
 /// <summary>
 /// One parameter row: a fixed-width label, a slider, and a numeric spin box that
-/// stay in sync — the Avalonia analogue of Python's <c>_make_row(label, slider,
-/// spinbox)</c>. Double-clicking the label resets the value to
-/// <see cref="DefaultValue"/> (Python's clickable-label reset).
+/// stay in sync. Double-clicking the label or slider resets to <see cref="DefaultValue"/>.
 ///
 /// <see cref="Value"/> is the single source of truth (TwoWay by default). The
 /// spin box is bridged through <see cref="SpinValue"/> because
@@ -116,8 +114,10 @@ public partial class SliderRow : UserControl
         // TUNNEL, and handled events too: Avalonia's Slider hands the drag to a Thumb which
         // captures the pointer and marks the events handled, so a plain bubbling subscription on
         // this row would see neither the grab nor the release.
-        sld.AddHandler(PointerPressedEvent, (_, _) => Grab(),
-                       RoutingStrategies.Tunnel, handledEventsToo: true);
+        sld.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.ClickCount != 2 && e.GetCurrentPoint(sld).Properties.IsLeftButtonPressed) Grab();
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
         sld.AddHandler(PointerReleasedEvent, (_, _) => Release(),
                        RoutingStrategies.Tunnel, handledEventsToo: true);
         // Backstop: releasing outside the window, or anything else that steals capture, would
@@ -176,7 +176,7 @@ public partial class SliderRow : UserControl
         else if (change.Property == ValueProperty && !_syncing)
         {
             _syncing = true;
-            SpinValue = (decimal)Value;
+            SetCurrentValue(SpinValueProperty, (decimal)Value);
             _syncing = false;
         }
         else if (change.Property == SpinValueProperty && !_syncing)
@@ -193,8 +193,8 @@ public partial class SliderRow : UserControl
             // Value → SpinValue is a CHANGE to Value — which never came. The row then reads as
             // cleared, and the next edit commits from an empty baseline. Push the authoritative
             // Value back out instead, so a null round-trips to where it started.
-            if (SpinValue is { } v) Value = (double)v;
-            else SpinValue = (decimal)Value;
+            if (SpinValue is { } v) SetCurrentValue(ValueProperty, (double)v);
+            else SetCurrentValue(SpinValueProperty, (decimal)Value);
             _syncing = false;
         }
 
@@ -253,5 +253,7 @@ public partial class SliderRow : UserControl
     /// <summary>Thumb diameter in the app's Slider theme (App.axaml); the marks assume it.</summary>
     private const double ThumbSize = 12;
 
-    private void OnLabelDoubleTapped(object? sender, TappedEventArgs e) => Value = DefaultValue;
+    private void ResetValue() => SetCurrentValue(ValueProperty, Math.Clamp(DefaultValue, Minimum, Maximum));
+
+    private void OnLabelDoubleTapped(object? sender, TappedEventArgs e) => ResetValue();
 }

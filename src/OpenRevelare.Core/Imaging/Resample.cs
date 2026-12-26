@@ -1,3 +1,5 @@
+using OpenRevelare.ColorManagement;
+
 namespace OpenRevelare.Core;
 
 /// <summary>
@@ -124,6 +126,34 @@ public static class Resample
         float[] Cpu() => ResizeOnCpu(src, dw, dh);
         float[] both = GpuAcceleration.TryResize(src, dw, dh, Cpu, out float[] accelerated) ? accelerated : Cpu();
         return new ImageBuffer(dw, dh, both).InheritSourceFrom(src);
+    }
+
+    /// <summary>
+    /// Resize a finished rendition in linear light and return it in its original output
+    /// encoding. Set <paramref name="preserveSource"/> to false only for a private master
+    /// whose pixels can be consumed by this operation.
+    /// </summary>
+    public static RenderedFrame ResizeRendered(RenderedFrame master, ColorSpaceDef outputSpace,
+        int longEdge, bool allowUpscale, bool preserveSource = true)
+    {
+        ImageBuffer pixels = master.Pixels;
+        if (LongEdgeSize(pixels.Width, pixels.Height, longEdge, allowUpscale) == (pixels.Width, pixels.Height))
+            return master;
+
+        // The legacy print exit uses the Rec.709 transfer even when its primaries differ.
+        if (master.OutputProfile.Identity == BuiltInColorProfiles.LegacyPrintLutOutput(outputSpace).Identity)
+            outputSpace = ColorSpaces.Rec709;
+        bool decode = master.Encoding.Transfer == TransferState.ProfileEncoded
+            && outputSpace.Transfer != TransferFunction.Linear;
+        if (decode)
+        {
+            if (preserveSource)
+                pixels = new ImageBuffer(pixels.Width, pixels.Height, (float[])pixels.Data.Clone()).InheritSourceFrom(pixels);
+            OutputRender.Decode(pixels.Data, outputSpace);
+        }
+        var resized = ToLongEdge(pixels, longEdge, allowUpscale);
+        if (decode) OutputRender.Encode(resized.Data, outputSpace);
+        return master.WithPixels(resized);
     }
 
     internal static float[] ResizeOnCpu(ImageBuffer src, int dw, int dh)

@@ -16,6 +16,7 @@ namespace OpenRevelare.Gui.ViewModels;
 /// </summary>
 public partial class MainViewModel
 {
+    private PreparedPreviewKey? _publishedThumbnailKey;
     // ── Film-strip thumbnails ───────────────────────────────────────────────────
 
     /// <summary>
@@ -84,6 +85,7 @@ public partial class MainViewModel
                                             (double X, double Y, double W, double H)? margin,
                                             CancellationToken ct)
     {
+        Bitmap? previous = f.Thumbnail;
         SourceStamp stamp = DecodedSources.For(preview) ?? SourceStamp.Capture(f.Path);
         stamp.RequireCurrent();
         FrameParams p = ForRegion(f.Params.Clone(), f, margin, preview.Pixels);
@@ -92,7 +94,11 @@ public partial class MainViewModel
             ThumbnailRenderer.Render(preview, p, pipelineVersion, ColorManagement)), ct);
         void Apply()
         {
-            if (ct.IsCancellationRequested || !stamp.IsCurrent) { bmp.Dispose(); return; }
+            if (ct.IsCancellationRequested || !stamp.IsCurrent || !ReferenceEquals(previous, f.Thumbnail))
+            {
+                bmp.Dispose();
+                return;
+            }
             SetThumbnail(f, bmp);
         }
         if (Dispatcher.UIThread.CheckAccess()) Apply();
@@ -105,6 +111,8 @@ public partial class MainViewModel
         try
         {
             if (_previewWorking is null || _previewStamp is { IsCurrent: false }) return;
+            if (frame.Thumbnail is not null && _publishedThumbnailKey is { } published
+                && published == PreparedKey(frame, _previewStamp, _previewKey, frame.Params)) return;
             FrameParams p = ForRegion(frame.Params.Clone(), frame, _previewMargin, _previewWorking.Pixels);
             var rendered = ThumbnailRenderer.Render(_previewWorking, p, _colorPipelineVersion, ColorManagement);
             SetThumbnail(frame, BuildFallbackBitmap(rendered));

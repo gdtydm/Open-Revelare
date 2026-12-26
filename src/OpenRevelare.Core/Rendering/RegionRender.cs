@@ -684,6 +684,25 @@ public static class RegionRender
         return (Math.Max(0, (int)Math.Round(r.X * ow)), Math.Max(0, (int)Math.Round(r.Y * oh)));
     }
 
+    // When there is no straighten interpolation, the displayed grid walks the
+    // same source samples using just an origin and two signed strides.
+    internal static MetalPreviewGrid? MetalPreviewGridFor(ImageBuffer pixels, FrameParams cal)
+    {
+        int sw = pixels.Width, sh = pixels.Height;
+        var (ow, oh) = OrientedSize(sw, sh, cal);
+        var (x, y) = CropOrigin(ow, oh, cal);
+        if (cal.CropRect is { } crop && (Math.Min(ow, (int)Math.Round((crop.X + crop.W) * ow)) <= x
+            || Math.Min(oh, (int)Math.Round((crop.Y + crop.H) * oh)) <= y)) return null;
+        var (width, height) = DisplayedSize(sw, sh, cal);
+        int Address(int px, int py)
+        {
+            var (sx, sy) = OrientedToSource(px, py, sw, sh, cal);
+            return (int)sy * sw + (int)sx;
+        }
+        int origin = Address(x, y);
+        return new(width, height, origin, Address(x + 1, y) - origin, Address(x, y + 1) - origin);
+    }
+
     /// <summary>The rotation's output→input map — the same expression
     /// <see cref="Geometry.ApplyRotation"/> uses, including the scipy axis-order sign flip.</summary>
     private static (double X, double Y) RotatedToOriented(double xo, double yo, int w, int h, double degrees)

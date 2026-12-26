@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:i18n="using:OpenRevelare.Gui.Markup"
+        xmlns:ctl="using:OpenRevelare.Gui.Controls"
         xmlns:models="clr-namespace:OpenRevelare.Gui.Models"
         x:Class="OpenRevelare.Gui.Views.SplitDialog"
         Width="1000" Height="700" MinWidth="760" MinHeight="440"
@@ -49,8 +50,9 @@
                      own row rather than beside the per-strip 格数 controls. -->
                 <Grid DockPanel.Dock="Bottom" ColumnDefinitions="Auto,Auto,Auto,Auto,*" Margin="0,8,0,0">
                     <TextBlock Grid.Column="0" Text="{i18n:T '裁切余量'}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <Slider Grid.Column="1" Name="MarginSlider" Width="180" VerticalAlignment="Center"
+                    <ctl:ResettableSlider Grid.Column="1" Name="MarginSlider" Width="180" VerticalAlignment="Center"
                             Minimum="0" Maximum="0.5" TickFrequency="0.05" IsSnapToTickEnabled="True"
+                            DefaultValue="0.15" ToolTip.Tip="{i18n:T '双击重置'}"
                             Value="0.15" PropertyChanged="OnMarginChanged" />
                     <TextBlock Grid.Column="2" Name="MarginLbl" VerticalAlignment="Center" MinWidth="46"
                                TextAlignment="Right" Margin="6,0,0,0"

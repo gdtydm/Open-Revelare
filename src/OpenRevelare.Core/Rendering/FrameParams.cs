@@ -503,6 +503,8 @@ public sealed class FrameParams
     public double Shadows { get; set; } = 0.0;
     /// <summary>Dedicated chroma scale (factor 1+sat). 0 = pass-through.</summary>
     public double Saturation { get; set; } = 0.0;
+    public HslSettings Hsl { get; set; }
+    public bool HasHslAdjustments => !Monochrome && Hsl != default;
 
     // Per-channel tone curves: control points (x,y) in [0,1]. LegacyV1 preserves its historical
     // private gamma-2.2 interpretation; ManagedV2 samples these coordinates directly in the exact
@@ -627,6 +629,7 @@ public sealed class FrameParams
         Highlights = Highlights,
         Shadows = Shadows,
         Saturation = Saturation,
+        Hsl = Hsl,
         CurvePointsM = new List<(double, double)>(CurvePointsM),
         CurvePointsR = new List<(double, double)>(CurvePointsR),
         CurvePointsG = new List<(double, double)>(CurvePointsG),

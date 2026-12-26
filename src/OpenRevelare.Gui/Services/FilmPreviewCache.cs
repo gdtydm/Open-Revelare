@@ -5,33 +5,86 @@ namespace OpenRevelare.Gui.Services;
 
 /// <summary>Bounded physical-stage preparations for foreground preview edits. Decoded source
 /// ownership stays with the decode cache; weak references here cannot pin evicted RAW pixels.</summary>
-internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimit = 32L << 20, int countLimit = 2)
+internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimit = 32L << 20, int countLimit = 2,
+    long editByteLimit = 0)
 {
     private sealed record Entry(WeakReference<WorkingFrame> Source, SourceStamp? Stamp, string Parameters,
         ColorPipelineVersion Version, PreparedFilmFrame Film);
+    private sealed record NegativeStage(WeakReference<WorkingFrame> Source, SourceStamp? Stamp,
+        string Parameters, PreparedNegativeFrame Frame);
+    private sealed record CurveStage(PreparedFilmFrame Film, string Parameters, IColorManagementEngine Engine, CubeLut? Lut,
+        PreparedCurveFrame? Frame = null);
+    private NegativeStage? _negativeStage;
+    private CurveStage? _curveStage;
     private readonly object _gate = new();
     private readonly List<Entry> _entries = new();
     private long _generation, _preparations, _hits;
-    internal long ResidentBytes { get { lock (_gate) return _entries.Sum(e => e.Film.ResidentBytes); } }
+    internal long ResidentBytes
+    {
+        get
+        {
+            lock (_gate) return _entries.Sum(e => e.Film.ResidentBytes)
+                + (_negativeStage?.Frame.ResidentBytes ?? 0) + (_curveStage?.Frame?.ResidentBytes ?? 0);
+        }
+    }
     internal long Preparations => Interlocked.Read(ref _preparations);
     internal long Hits => Interlocked.Read(ref _hits);
 
     internal RenderedFrame Render(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
-        IColorManagementEngine cmm, CancellationToken ct, SourceStamp? stamp = null)
+        IColorManagementEngine cmm, CancellationToken ct, SourceStamp? stamp = null) =>
+        Render(source, parameters, version, cmm, ct, stamp, previewEdge: 0, allowCurveMetal: false, out _);
+
+    /// <summary>Try the Metal preview finish. A populated photo size means the returned pixels
+    /// are already resized. Otherwise they are the full master from the normal render.</summary>
+    internal RenderedFrame RenderPreview(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
+        IColorManagementEngine cmm, CancellationToken ct, SourceStamp stamp, int previewEdge, bool allowCurveMetal,
+        out (int W, int H)? photoSize) =>
+        Render(source, parameters, version, cmm, ct, stamp, previewEdge, allowCurveMetal, out photoSize);
+
+    internal bool TryRenderNegativePreview(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
+        IColorManagementEngine cmm, CancellationToken ct, SourceStamp stamp, int previewEdge,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RenderedFrame? preview)
     {
+        preview = null;
+        if (version != ColorPipelineVersion.ManagedV2 || !Pipeline.CanTryMetalNegativePreview(source, parameters, previewEdge))
+            return false;
+
+        long generation;
+        lock (_gate) generation = _generation;
+        stamp.RequireCurrent();
+        CalibrationSources.RequireCurrent(parameters);
+        var corrected = PrepareNegative(source, parameters, stamp, generation, ct, residentPreview: true);
+        ct.ThrowIfCancellationRequested();
+        if (corrected is null || !Pipeline.TryRenderMetalNegativePreview(source, corrected, parameters, cmm, previewEdge, out preview))
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+        stamp.RequireCurrent();
+        CalibrationSources.RequireCurrent(parameters);
+        RenderTrace.Count("preview.negative.metal");
+        return true;
+    }
+
+    private RenderedFrame Render(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
+        IColorManagementEngine cmm, CancellationToken ct, SourceStamp? stamp, int previewEdge, bool allowCurveMetal,
+        out (int W, int H)? photoSize)
+    {
+        photoSize = null;
         ct.ThrowIfCancellationRequested();
         if (version is not (ColorPipelineVersion.LegacyV1 or ColorPipelineVersion.ManagedV2))
             throw new ArgumentOutOfRangeException(nameof(version));
         stamp ??= DecodedSources.For(source);
         stamp?.RequireCurrent();
         CalibrationSources.RequireCurrent(parameters);
+        PrintLuts.RequireCurrent(parameters.PrintLut);
         string key = PreviewParametersKey.CreateFilm(parameters);
         PreparedFilmFrame? film = null;
         long generation;
         bool mayRetain;
+        var (width, height) = RegionRender.DisplayedSize(source.Pixels.Width, source.Pixels.Height, parameters);
         lock (_gate)
         {
-            mayRetain = HasMemory() && countLimit > 0 && byteLimit > 0;
+            mayRetain = HasMemory() && countLimit > 0 && (long)width * height * 12 <= byteLimit;
             if (mayRetain)
             {
                 _entries.RemoveAll(e => !e.Source.TryGetTarget(out _));
@@ -45,9 +98,14 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
                     film = entry.Film;
                 }
             }
+            else
+            {
+                _curveStage = null;
+            }
             generation = _generation;
         }
         ct.ThrowIfCancellationRequested();
+
         if (!mayRetain)
         {
             // Under pressure use the normal one-shot path: do not allocate a preparation plus
@@ -58,12 +116,14 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             ct.ThrowIfCancellationRequested();
             stamp?.RequireCurrent();
             CalibrationSources.RequireCurrent(parameters);
+            PrintLuts.RequireCurrent(parameters.PrintLut);
             return fresh;
         }
         if (film is null)
         {
             RenderTrace.Count("preview.film.miss");
-            film = Pipeline.PrepareFilm(source, parameters);
+            var negative = PrepareNegative(source, parameters, stamp, generation, ct);
+            film = Pipeline.PrepareFilm(source, parameters, negative);
             Interlocked.Increment(ref _preparations);
             ct.ThrowIfCancellationRequested();
             stamp?.RequireCurrent();
@@ -85,20 +145,130 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             Interlocked.Increment(ref _hits);
         }
         ct.ThrowIfCancellationRequested();
-        var rendered = Pipeline.RenderPreparedFilm(film, parameters, version, cmm);
+        var curves = GetPreparedCurves(film, parameters, version, cmm, generation, ct);
+        RenderedFrame? rendered = null;
+        bool reuseInput = curves is not null;
+        if (allowCurveMetal && previewEdge > 0 && version == ColorPipelineVersion.ManagedV2
+            && Pipeline.CanTryManagedMetalPreview(film, parameters, previewEdge, reuseInput))
+        {
+            curves ??= Pipeline.PrepareManagedCurves(film, parameters, cmm);
+            ct.ThrowIfCancellationRequested();
+            if (Pipeline.TryRenderManagedMetalPreview(curves, parameters, previewEdge, reuseInput, out rendered, out var full))
+            {
+                photoSize = full;
+                RenderTrace.Count("preview.combined.finish");
+            }
+        }
+        rendered ??= curves is null
+            ? Pipeline.RenderPreparedFilm(film, parameters, version, cmm)
+            : Pipeline.RenderManagedCurves(curves, parameters);
         ct.ThrowIfCancellationRequested();
         stamp?.RequireCurrent();
         CalibrationSources.RequireCurrent(parameters);
+        PrintLuts.RequireCurrent(parameters.PrintLut);
         return rendered;
     }
 
-    internal void Clear() { lock (_gate) { _generation++; _entries.Clear(); } }
+    private PreparedNegativeFrame? PrepareNegative(WorkingFrame source, FrameParams p, SourceStamp? stamp,
+        long generation, CancellationToken ct, bool residentPreview = false)
+    {
+        if (editByteLimit <= 0 || p.IsPositiveFilm || source.Pixels.PixelCount * 12L > editByteLimit) return null;
+        string key = PreviewParametersKey.CreateNegative(p);
+        lock (_gate)
+        {
+            if (generation != _generation) return null;
+            if (_negativeStage is { } cached && cached.Stamp == stamp && cached.Parameters == key
+                && cached.Source.TryGetTarget(out var existing) && ReferenceEquals(existing, source)
+                && (residentPreview || HasEditMemory()))
+            {
+                if (!residentPreview) _curveStage = null;
+                RenderTrace.Count("preview.negative.hit");
+                return cached.Frame;
+            }
+            if (!HasEditMemory()) return null;
+            _curveStage = null;
+            _negativeStage = null;
+        }
+
+        RenderTrace.Count("preview.negative.miss");
+        PreparedNegativeFrame prepared = Pipeline.PrepareNegative(source, p);
+        ct.ThrowIfCancellationRequested();
+        stamp?.RequireCurrent();
+        CalibrationSources.RequireCurrent(p);
+        lock (_gate)
+        {
+            if (generation == _generation && prepared.ResidentBytes <= editByteLimit && HasEditMemory())
+                _negativeStage = new(new(source), stamp, key, prepared);
+        }
+        return prepared;
+    }
+
+    private PreparedCurveFrame? GetPreparedCurves(PreparedFilmFrame film, FrameParams p, ColorPipelineVersion version,
+        IColorManagementEngine cmm, long generation, CancellationToken ct)
+    {
+        if (editByteLimit <= 0 || film.ResidentBytes > editByteLimit
+            || version != ColorPipelineVersion.ManagedV2 || p.OutputIntent == OutputIntent.None) return null;
+        string key = PreviewParametersKey.CreateBeforeCurves(p);
+        CubeLut? lut = PrintLuts.Resolve(p.PrintLut);
+        CurveStage current;
+        lock (_gate)
+        {
+            if (generation != _generation || !HasEditMemory()) return null;
+            if (_curveStage is not { } previous || !ReferenceEquals(previous.Film, film)
+                || previous.Parameters != key || !ReferenceEquals(previous.Engine, cmm) || !ReferenceEquals(previous.Lut, lut))
+            {
+                // Normal rendering remains a single pass on the first edit. Prepare another
+                // full-size buffer only once a second edit can reuse the same curve input.
+                _curveStage = new(film, key, cmm, lut);
+                return null;
+            }
+            if (previous.Frame is not null)
+            {
+                RenderTrace.Count("preview.curves.hit");
+                return previous.Frame;
+            }
+            current = previous;
+        }
+
+        RenderTrace.Count("preview.curves.prepare");
+        PreparedCurveFrame prepared = Pipeline.PrepareManagedCurves(film, p, cmm);
+        ct.ThrowIfCancellationRequested();
+        PrintLuts.RequireCurrent(p.PrintLut);
+        lock (_gate)
+        {
+            if (generation == _generation && ReferenceEquals(_curveStage, current) && HasEditMemory())
+            {
+                if ((_negativeStage?.Frame.ResidentBytes ?? 0) + prepared.ResidentBytes > editByteLimit)
+                    _negativeStage = null;
+                _curveStage = current with { Frame = prepared };
+            }
+        }
+        return prepared;
+    }
+
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _generation++;
+            _entries.Clear();
+            _negativeStage = null;
+            _curveStage = null;
+        }
+    }
+
+    private bool HasEditMemory()
+    {
+        if (availableBytes() is not (>= 0 and < (2L << 30))) return true;
+        _negativeStage = null;
+        _curveStage = null;
+        return false;
+    }
 
     private bool HasMemory()
     {
         if (availableBytes() is not (>= 0 and < (1L << 30))) return true;
-        _generation++;
-        _entries.Clear();
+        Clear();
         return false;
     }
 }

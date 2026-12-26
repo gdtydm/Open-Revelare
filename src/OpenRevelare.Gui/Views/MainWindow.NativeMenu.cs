@@ -183,6 +183,8 @@ public partial class MainWindow
             {
                 Bind(Item(Loc.T("撤销"), OnUndoClick), nameof(Vm.CanUndoActiveEdit)),
                 Bind(Item(Loc.T("重做"), OnRedoClick), nameof(Vm.CanRedoActiveEdit)),
+                Bind(Item(Loc.T("快照与历史"), OnFrameVersionsClick), nameof(Vm.CanUseFrameVersions)),
+                Bind(Item(Loc.T("成片预设"), OnScenePresetsClick), nameof(Vm.CanUseFrameVersions)),
                 new NativeMenuItemSeparator(),
                 Bind(Item(Loc.T("重置本帧成片调整"), OnResetClick), nameof(Vm.HasImage)),
                 new NativeMenuItemSeparator(),

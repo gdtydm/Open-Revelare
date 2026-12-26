@@ -20,6 +20,16 @@ public sealed partial class RollFrame : ObservableObject
     public string Path { get; }
     public string? SourceFingerprint { get; set; }
     public string FileName => System.IO.Path.GetFileName(Path);
+    internal List<FrameEditVersion> EditVersions { get; } = new();
+
+    internal bool TrimHistory(int steps)
+    {
+        // The predecessor of the oldest visible edit supplies its before values.
+        int excess = EditVersions.Count(version => version.Name is null) - 1 - steps;
+        if (excess <= 0) return false;
+        EditVersions.RemoveAll(version => version.Name is null && excess-- > 0);
+        return true;
+    }
 
     /// <summary>True when this entry is a virtual copy (shares another frame's source file).</summary>
     public bool IsVirtual { get; }
@@ -67,6 +77,7 @@ public sealed partial class RollFrame : ObservableObject
         || Math.Abs(Params.Highlights) > 1e-6
         || Math.Abs(Params.Shadows) > 1e-6
         || Math.Abs(Params.Saturation) > 1e-6
+        || Params.HasHslAdjustments
         || Params.CurvePointsM.Count + Params.CurvePointsR.Count
            + Params.CurvePointsG.Count + Params.CurvePointsB.Count > 0;
 
@@ -121,6 +132,7 @@ public sealed partial class RollFrame : ObservableObject
         p.Highlights = 0.0;
         p.Shadows = 0.0;
         p.Saturation = 0.0;
+        p.Hsl = default;
         p.CurvePointsM = new();
         p.CurvePointsR = new();
         p.CurvePointsG = new();

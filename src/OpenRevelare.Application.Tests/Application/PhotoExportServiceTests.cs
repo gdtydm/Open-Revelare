@@ -184,7 +184,7 @@ public sealed class PhotoExportServiceTests : IDisposable
             Downsample = true, MaxLongEdge = 32, ApplySharpen = true, Sharpen = OutputSharpen.Level.High,
         };
         var master = Pipeline.Render(request.Working, request.Parameters, request.PipelineVersion, _colorManagement);
-        var expected = Resample.ToLongEdge(master.Pixels, 32, allowUpscale: false);
+        var expected = LinearLightResize(master);
         OutputSharpen.Apply(expected, OutputSharpen.Level.High);
 
         var result = PhotoExportService.Export(request, _colorManagement);
@@ -302,10 +302,20 @@ public sealed class PhotoExportServiceTests : IDisposable
 
     private static void AssertRendition(RenderedFrame expected, RenderedFrame actual, bool downsample = false)
     {
-        ImageBuffer pixels = downsample ? Resample.ToLongEdge(expected.Pixels, 32, allowUpscale: false) : expected.Pixels;
+        ImageBuffer pixels = downsample ? LinearLightResize(expected) : expected.Pixels;
         Assert.Equal(expected.Encoding, actual.Encoding);
         Assert.Equal((pixels.Width, pixels.Height), (actual.Pixels.Width, actual.Pixels.Height));
         Assert.Equal(pixels.Data, actual.Pixels.Data);
+    }
+
+    private static ImageBuffer LinearLightResize(RenderedFrame rendered)
+    {
+        var source = new ImageBuffer(rendered.Pixels.Width, rendered.Pixels.Height, (float[])rendered.Pixels.Data.Clone());
+        bool encoded = rendered.Encoding.Transfer == TransferState.ProfileEncoded;
+        if (encoded) OutputRender.Decode(source.Data, ColorSpaces.Srgb);
+        var resized = Resample.ToLongEdge(source, 32, allowUpscale: false);
+        if (encoded) OutputRender.Encode(resized.Data, ColorSpaces.Srgb);
+        return resized;
     }
 
     private static void AssertFit(PhotoExportRequest request, PhotoExportResult result)

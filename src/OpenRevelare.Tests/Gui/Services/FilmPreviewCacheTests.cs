@@ -12,16 +12,16 @@ public sealed class FilmPreviewCacheTests
     {
         using var vm = new OpenRevelare.Gui.ViewModels.MainViewModel(() => 2L << 30);
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        var prepare = vm.GetType().GetMethod("PrepareDisplayData", flags)!;
+        var prepare = vm.GetType().GetMethod("RenderPhotoMaster", flags)!;
         var cache = (FilmPreviewCache)vm.GetType().GetField("_filmPreviews", flags)!.GetValue(vm)!;
         var source = Source(); var p = Parameters();
-        CachedPreviewData Prepare(bool foreground) => (CachedPreviewData)prepare.Invoke(vm,
+        RenderedFrame Prepare(bool foreground) => (RenderedFrame)prepare.Invoke(vm,
             [source, p, ColorPipelineVersion.ManagedV2, CancellationToken.None, null, foreground])!;
         Prepare(true);
         p.ExposureEv = 0.5;
         var result = Prepare(true);
         using var cmm = new LittleCmsEngine();
-        EqualRender(Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm), result.Rendered);
+        EqualRender(Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm), result);
         Assert.Equal(1, cache.Preparations);
         Assert.Equal(1, cache.Hits);
         Prepare(false);
@@ -131,6 +131,60 @@ public sealed class FilmPreviewCacheTests
             Assert.Equal(2, cache.Preparations);
             Assert.Equal(0, cache.Hits);
         }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Endpoint_and_curve_stages_keep_exact_pixels_and_refresh_their_inputs(bool hdr, bool slide)
+    {
+        var source = Source();
+        source.Pixels.Data[1] = 1.2f;
+        var original = (float[])source.Pixels.Data.Clone();
+        var cache = new FilmPreviewCache(() => 3L << 30, editByteLimit: 4L << 20);
+        const ColorPipelineVersion version = ColorPipelineVersion.ManagedV2;
+        using var cmm = new LittleCmsEngine();
+        var p = Parameters();
+        p.IsPositiveFilm = slide;
+        p.HdrPeakNits = hdr ? 1000 : 0;
+        p.OutputSpace = "DisplayP3";
+        p.PrintLut = slide ? "" : ":kodak-2383";
+        p.ExposureEv = 0.25;
+        p.Contrast = 0.3;
+        p.BlackPoint = 0.06;
+        p.Shadows = 0.2;
+        p.Highlights = -0.25;
+        p.CurveHasEndpoints = true;
+
+        void Check() => EqualRender(Pipeline.Render(source, p, version, cmm), cache.Render(source, p, version, cmm, default));
+        Check();
+        long physicalBytes = cache.ResidentBytes;
+        p.DMinPerChannel[0] += 0.08;
+        Check();
+        p.DMaxPerChannel[1] -= 0.1;
+        Check();
+        Assert.Equal(physicalBytes, cache.ResidentBytes);
+
+        p.CurvePointsR = [(0, 0), (0.45, 0.62), (1, 1)];
+        Check();
+        Assert.True(cache.ResidentBytes > physicalBytes);
+        p.CurvePointsM = [(0, 0.01), (0.4, 0.31), (1, 1)];
+        p.CurvePreserveHue = false;
+        p.Saturation = 0.3;
+        Check();
+        p.Shadows -= 0.07;
+        Check();
+        Assert.Equal(physicalBytes, cache.ResidentBytes);
+        p.CurvePointsR[1] = (0.42, 0.28);
+        Check();
+        p.VignetteAmount += 0.3;
+        Check();
+        p.DMaxPerChannel[2] -= 0.17;
+        Check();
+        Assert.Equal(original, source.Pixels.Data);
+        cache.Clear();
+        Assert.Equal(0, cache.ResidentBytes);
     }
 
     [Fact]

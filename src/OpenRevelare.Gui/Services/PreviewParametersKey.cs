@@ -19,11 +19,25 @@ internal static class PreviewParametersKey
     {
         nameof(FrameParams.WbGains), nameof(FrameParams.ExposureEv), nameof(FrameParams.BlackPoint),
         nameof(FrameParams.WhitePoint), nameof(FrameParams.Contrast), nameof(FrameParams.Highlights),
-        nameof(FrameParams.Shadows), nameof(FrameParams.Saturation), nameof(FrameParams.CurvePointsM),
+        nameof(FrameParams.Shadows), nameof(FrameParams.Saturation), nameof(FrameParams.Hsl), nameof(FrameParams.CurvePointsM),
         nameof(FrameParams.CurvePointsR), nameof(FrameParams.CurvePointsG), nameof(FrameParams.CurvePointsB),
         nameof(FrameParams.CurvePreserveHue), nameof(FrameParams.CurveHasEndpoints),
         nameof(FrameParams.OutputIntent), nameof(FrameParams.OutputSpace), nameof(FrameParams.HdrPeakNits),
         nameof(FrameParams.PrintLut), nameof(FrameParams.PrintLutOutput), nameof(FrameParams.DisplayReferredStage2),
+    };
+    private static readonly HashSet<string> AfterNegativePreparation = new(DownstreamProperties, StringComparer.Ordinal)
+    {
+        nameof(FrameParams.TBase), nameof(FrameParams.DMinPerChannel), nameof(FrameParams.DMaxPerChannel),
+        nameof(FrameParams.ChromaChannelScale), nameof(FrameParams.DecoupleChromaMatrix),
+        nameof(FrameParams.DecoupleChromaAmp), nameof(FrameParams.UseC41Crosstalk),
+        nameof(FrameParams.CropRect), nameof(FrameParams.Rotation), nameof(FrameParams.QuarterTurns),
+        nameof(FrameParams.FlipH), nameof(FrameParams.FlipV),
+    };
+    private static readonly HashSet<string> FromCurves = new(StringComparer.Ordinal)
+    {
+        nameof(FrameParams.CurvePointsM), nameof(FrameParams.CurvePointsR), nameof(FrameParams.CurvePointsG),
+        nameof(FrameParams.CurvePointsB), nameof(FrameParams.CurvePreserveHue), nameof(FrameParams.CurveHasEndpoints),
+        nameof(FrameParams.Saturation), nameof(FrameParams.Hsl),
     };
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -35,15 +49,18 @@ internal static class PreviewParametersKey
     private static long _nextIdentity;
     private static readonly ConditionalWeakTable<ImageBuffer, Identity> Fields = new();
 
-    internal static string Create(FrameParams parameters) => Create(parameters, filmOnly: false);
-    internal static string CreateFilm(FrameParams parameters) => Create(parameters, filmOnly: true);
+    internal static string Create(FrameParams parameters) => Create(parameters, excluded: null);
+    internal static string CreateFilm(FrameParams parameters) => Create(parameters, DownstreamProperties);
 
-    private static string Create(FrameParams parameters, bool filmOnly)
+    internal static string CreateNegative(FrameParams parameters) => Create(parameters, AfterNegativePreparation);
+    internal static string CreateBeforeCurves(FrameParams parameters) => Create(parameters, FromCurves);
+
+    private static string Create(FrameParams parameters, HashSet<string>? excluded)
     {
         var key = new StringBuilder();
         foreach (var property in Properties)
         {
-            if (filmOnly && DownstreamProperties.Contains(property.Name)) continue;
+            if (excluded?.Contains(property.Name) == true) continue;
             key.Append(property.Name).Append(':');
             key.Append(JsonSerializer.Serialize(property.GetValue(parameters), property.PropertyType, Options));
             key.Append(';');

@@ -379,6 +379,9 @@ public sealed class SplitCropAndDustAlignmentTests
         Assert.True(vm.Patch is not null, vm.StatusText);
         var patch = vm.Patch!;
         var shown = Field<RenderedFrame>(vm, "_previewRenderedFrame").Pixels;
+        var cmm = vm.PresentationColorManagement;
+        var exactExport = Pipeline.Render(exported.Working, exported.Params, version, cmm);
+        Assert.Equal(exactExport.Pixels.Data, shown.Data);
         int x0 = (int)Math.Round(patch.X * w), y0 = (int)Math.Round(patch.Y * h);
         for (int y = h / 2 - 6; y <= h / 2 + 6; y++)
         for (int x = w / 2 - 6; x <= w / 2 + 6; x++)
@@ -389,7 +392,11 @@ public sealed class SplitCropAndDustAlignmentTests
 
         var contact = await vm.BuildContactThumbsAsync();
         Assert.True(contact is not null, vm.StatusText);
-        Assert.Equal(shown.Data, contact.Sdr[^1].Data);
+        // The contact sheet still uses the preview decoder. Check that its dust geometry agrees
+        // with that decode, independently of the exact ICC math used by the settled preview.
+        var sheetSource = window.WithPixels(Resample.Box(window.Pixels, 900));
+        var sheetRender = Pipeline.Render(sheetSource, thumbnail, version, cmm);
+        Assert.Equal(sheetRender.Pixels.Data, contact.Sdr[^1].Data);
     }
 
     [Fact]

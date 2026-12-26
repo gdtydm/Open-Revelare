@@ -23,7 +23,7 @@ using OpenRevelare.Gui.Views;
 
 internal static class WorkspacePreview
 {
-    internal static void Run(string output)
+    internal static void Run(string output, bool frameVersionsOnly = false)
     {
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         foreach (string language in new[] { "zh", "en" })
@@ -42,6 +42,16 @@ internal static class WorkspacePreview
             vm.PreviewImage = sample;
             var window = new MainWindow { DataContext = vm };
             window.Show();
+            if (frameVersionsOnly)
+            {
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                VerifyFrameVersions(window, vm, frame, output, language, dark, Click);
+                window.DataContext = null;
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+                continue;
+            }
             foreach (var (width, height) in new[] { (800, 520), (1000, 700), (1280, 800), (1440, 900), (800, 700) })
             {
                 window.Width = width; window.Height = height;
@@ -163,6 +173,141 @@ internal static class WorkspacePreview
                 Dispatcher.UIThread.RunJobs();
             }
         }
+    }
+
+    private static void VerifyFrameVersions(MainWindow window, MainViewModel vm, RollFrame frame,
+        string output, string language, bool dark, Action<Control> click)
+    {
+        var defaults = new FrameParams();
+        var redEndpoint = new FrameParams { DMinPerChannel = [0.125, 0.0, 0.0] };
+        var linkedEndpoint = new FrameParams { DMaxPerChannel = [2.125, 2.125, 2.125] };
+        var blackPoint = new FrameParams { BlackPoint = -0.1 };
+        if (FrameHistoryDescription.Describe(defaults, redEndpoint) != ("D_min R", $"{0.0:F3} → {0.125:F3}") ||
+            FrameHistoryDescription.Describe(defaults, linkedEndpoint) != ("D_max", $"{2.0:F3} → {2.125:F3}") ||
+            FrameHistoryDescription.Describe(defaults, blackPoint) != (Loc.T("黑场"), $"{0.0:F2} → {0.2:F2}"))
+            throw new Exception("History did not report calibration channels and black level in the slider's units");
+
+        var toggle = window.FindControl<ToggleButton>("FrameVersionsButton")!;
+        var pane = window.FindControl<FrameVersionsPane>("FrameHistoryPane")!;
+        var preview = window.FindControl<Border>("PreviewViewport")!;
+        var previousExposure = vm.ExposureEv;
+        click(toggle);
+        if (!pane.IsEffectivelyVisible || toggle.IsChecked != true || TopLevel.GetTopLevel(pane) != window)
+            throw new Exception("The history toolbar button did not open an embedded pane");
+
+        click(pane.FindControl<Button>("NewSnapshotButton")!);
+        string snapshotName = language == "zh" ? "初调" : "Initial grade";
+        var nameInput = pane.FindControl<TextBox>("SnapshotName")!;
+        if (!nameInput.IsEffectivelyVisible || !nameInput.IsFocused)
+            throw new Exception("The snapshot name field did not open in the pane");
+        nameInput.Text = snapshotName;
+        Dispatcher.UIThread.RunJobs();
+        click(pane.FindControl<Button>("SaveSnapshotButton")!);
+        vm.ApplyScenePreset(frame, new ScenePreset("Test", DateTimeOffset.UtcNow, new() { ExposureEv = 0.8 }));
+        window.UpdateLayout();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+        var snapshots = pane.FindControl<ItemsControl>("Snapshots")!;
+        var history = pane.FindControl<ItemsControl>("History")!;
+        var exposureStep = history.Items.OfType<FrameVersionRow>().First();
+        if (snapshots.Items.OfType<FrameVersionRow>().Single().Label != snapshotName ||
+            exposureStep.Label != Loc.T("曝光") || exposureStep.Details != $"{0.3:F2} → {0.8:F2} EV" ||
+            !exposureStep.IsCurrent || exposureStep.Version.Params.ExposureEv != 0.8 ||
+            history.Items.OfType<FrameVersionRow>().Last().Label != Loc.T("最早保留的状态"))
+            throw new Exception("The open pane did not show the exposure change and its previous saved state");
+
+        vm.ApplyScenePreset(frame, new ScenePreset("Test", DateTimeOffset.UtcNow, new()
+        {
+            ExposureEv = 0.8, Contrast = 0.25,
+            CurveHasEndpoints = true, CurvePointsR = [(0, 0), (0.4, 0.6), (1, 1)],
+        }));
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var combinedStep = history.Items.OfType<FrameVersionRow>().First();
+        string curvePoint = $"({0.4:0.###}, {0.6:0.###})";
+        if (!combinedStep.IsCurrent || combinedStep.Label != Loc.F($"调整了 {2} 项") ||
+            combinedStep.Details is not { } details || !details.Contains($"{Loc.T("反差")}  {0.0:F2} → {0.25:F2}") ||
+            !details.Contains($"{Loc.T("色调曲线")} R  {Loc.F($"新增控制点 {curvePoint}")}"))
+            throw new Exception($"The combined history step did not show the contrast and red-curve changes: {combinedStep.AccessibleName}");
+
+        var historyButton = history.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == exposureStep.AccessibleName);
+        historyButton.BringIntoView();
+        window.UpdateLayout();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        Dispatcher.UIThread.RunJobs();
+        var historyCenter = historyButton.TranslatePoint(new Point(historyButton.Bounds.Width / 2, historyButton.Bounds.Height / 2), window)!.Value;
+        var historyHit = window.InputHitTest(historyCenter);
+        click(historyButton);
+        if (vm.ExposureEv != 0.8 || vm.Contrast != 0.0 || frame.Params.CurvePointsR.Count != 0)
+            throw new Exception($"Clicking an earlier history step did not restore all of its values ({language}, dark={dark}, hit={historyHit}, exposure={vm.ExposureEv}, contrast={vm.Contrast}, points={frame.Params.CurvePointsR.Count})");
+
+        var snapshot = snapshots.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == snapshotName);
+        var snapshotCenter = snapshot.TranslatePoint(new Point(snapshot.Bounds.Width / 2, snapshot.Bounds.Height / 2), window)!.Value;
+        var snapshotHit = window.InputHitTest(snapshotCenter);
+        click(snapshot);
+        if (vm.ExposureEv != previousExposure || !pane.IsEffectivelyVisible)
+            throw new Exception($"Snapshot {snapshotName} did not restore exposure {previousExposure} in place. Exposure={vm.ExposureEv}, pane visible={pane.IsEffectivelyVisible}, button hit={snapshotHit}, enabled={snapshot.IsEnabled}, status={vm.StatusText}");
+
+        var addSnapshot = pane.FindControl<Button>("NewSnapshotButton")!;
+        var saveSnapshot = pane.FindControl<Button>("SaveSnapshotButton")!;
+        string defaultName = language == "zh" ? "快照1" : "Snapshot 1";
+        string nextName = language == "zh" ? "快照2" : "Snapshot 2";
+        click(addSnapshot);
+        if (!string.IsNullOrEmpty(nameInput.Text) || nameInput.Watermark != defaultName ||
+            !saveSnapshot.IsEnabled || !nameInput.GetVisualDescendants().OfType<TextBlock>()
+                .Any(text => text.IsEffectivelyVisible && text.Text == defaultName))
+            throw new Exception("The focused, empty snapshot input did not show an actionable default name");
+        click(saveSnapshot);
+        click(addSnapshot);
+        if (nameInput.Watermark != nextName || !string.IsNullOrEmpty(nameInput.Text))
+            throw new Exception("The snapshot editor did not suggest the next available name");
+        window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Dispatcher.UIThread.RunJobs();
+        if (nameInput.IsEffectivelyVisible || !snapshots.Items.OfType<FrameVersionRow>().Select(row => row.Label)
+            .SequenceEqual(new[] { nextName, defaultName, snapshotName }))
+            throw new Exception("Confirming an empty name did not save both unique default names");
+
+        int previousLimit = Settings.Current.FrameHistorySteps;
+        try
+        {
+            Settings.Current.FrameHistorySteps = 2;
+            vm.ApplyFrameHistoryLimit();
+            var latest = history.Items.OfType<FrameVersionRow>().ToArray();
+            if (latest.Length != 2 || latest.Any(row => row.Details is null) ||
+                frame.EditVersions.Count(version => version.Name is null) != 3 ||
+                !snapshots.Items.OfType<FrameVersionRow>().Select(row => row.Label)
+                    .SequenceEqual(new[] { nextName, defaultName, snapshotName }))
+                throw new Exception("The history limit did not preserve two labeled steps and all snapshots");
+        }
+        finally { Settings.Current.FrameHistorySteps = previousLimit; }
+
+        window.Width = 800;
+        window.Height = 520;
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        if (preview.Bounds.Width < 240 || !pane.IsEffectivelyVisible)
+            throw new Exception("The embedded history pane crowded out the preview at the minimum window size");
+        using var bitmap = new RenderTargetBitmap(new PixelSize(800, 520));
+        bitmap.Render(window);
+        bitmap.Save(Path.Combine(output, $"workspace-{language}-{(dark ? "dark" : "light")}-history.png"));
+
+        var feedToggle = window.FindControl<ToggleButton>("CompactFilmRailButton")!;
+        click(feedToggle);
+        if (pane.IsEffectivelyVisible || !window.FindControl<Border>("FilmRail")!.IsEffectivelyVisible)
+            throw new Exception("Switching to the film rail at minimum width did not free the history pane's space");
+        click(toggle);
+        if (!pane.IsEffectivelyVisible || window.FindControl<Border>("FilmRail")!.IsEffectivelyVisible)
+            throw new Exception("Reopening history at minimum width crowded the preview with both side panes");
+        click(toggle);
+        click(feedToggle);
+        window.Width = 1280;
+        window.Height = 900;
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        Console.WriteLine($"history-{language}: dock toggle, inline snapshot, live history, restore and compact layout passed");
     }
 
     private static void VerifyPaneRails(MainWindow window, bool filmRailVisible)

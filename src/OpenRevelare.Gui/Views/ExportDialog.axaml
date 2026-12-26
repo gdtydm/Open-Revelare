@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:i18n="using:OpenRevelare.Gui.Markup"
+        xmlns:ctl="using:OpenRevelare.Gui.Controls"
         x:Class="OpenRevelare.Gui.Views.ExportDialog"
         Width="600" MinWidth="460" MinHeight="360" SizeToContent="Height" MaxHeight="780"
         WindowStartupLocation="CenterOwner"
@@ -284,7 +285,8 @@
                             <Grid Name="JpegQualityRow" ColumnDefinitions="86,*">
                                 <TextBlock Grid.Column="0" Classes="fieldLabel" Text="{i18n:T '品质'}" />
                                 <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
-                                    <Slider Grid.Column="0" Name="QualitySlider" Minimum="40" Maximum="100"
+                                    <ctl:ResettableSlider Grid.Column="0" Name="QualitySlider" Minimum="40" Maximum="100"
+                                            DefaultValue="95" ToolTip.Tip="{i18n:T '双击重置'}"
                                             TickFrequency="1" IsSnapToTickEnabled="True"
                                             ValueChanged="OnQualityChanged" />
                                     <!-- readout：滑块在动时读数不能跟着抖，见 App.axaml 的说明。 -->
@@ -306,7 +308,8 @@
                             <Grid Name="HeicQualityRow" ColumnDefinitions="86,*">
                                 <TextBlock Grid.Column="0" Classes="fieldLabel" Text="{i18n:T '品质'}" />
                                 <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
-                                    <Slider Grid.Column="0" Name="HeicQualitySlider" Minimum="40" Maximum="100"
+                                    <ctl:ResettableSlider Grid.Column="0" Name="HeicQualitySlider" Minimum="40" Maximum="100"
+                                            DefaultValue="90" ToolTip.Tip="{i18n:T '双击重置'}"
                                             TickFrequency="1" IsSnapToTickEnabled="True"
                                             ValueChanged="OnQualityChanged" />
                                     <TextBlock Grid.Column="1" Name="HeicQualityLbl" Classes="readout"

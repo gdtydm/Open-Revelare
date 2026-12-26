@@ -1,4 +1,5 @@
-﻿using OpenRevelare.ColorManagement;
+﻿using System.Diagnostics.CodeAnalysis;
+using OpenRevelare.ColorManagement;
 
 namespace OpenRevelare.Core;
 
@@ -286,13 +287,17 @@ public static class Pipeline
 
     /// <summary>Prepare the physical and geometric stage. No output look or creative controls
     /// are baked in. The caller must invalidate after any change to those upstream inputs.</summary>
-    public static PreparedFilmFrame PrepareFilm(WorkingFrame source, FrameParams cal)
+    public static PreparedFilmFrame PrepareFilm(WorkingFrame source, FrameParams cal) =>
+        PrepareFilm(source, cal, negative: null);
+
+    /// <summary>Run inversion and geometry with the matching source's prepared negative.</summary>
+    public static PreparedFilmFrame PrepareFilm(WorkingFrame source, FrameParams cal, PreparedNegativeFrame? negative)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(cal);
         FrameParams physical = cal.Clone();
         physical.OutputIntent = OutputIntent.None;
-        ImageBuffer pixels = ProcessFrame(source.Pixels, physical, trackFill: true, out bool[]? fill);
+        ImageBuffer pixels = ProcessFrame(source.Pixels, physical, trackFill: true, out bool[]? fill, negative);
         return new(pixels, fill);
     }
 
@@ -324,28 +329,195 @@ public static class Pipeline
         return DescribeRenderedPixels(pixels, cal, version);
     }
 
+    /// <summary>Source corrections that are independent of the negative's density endpoints.</summary>
+    public static PreparedNegativeFrame PrepareNegative(WorkingFrame source, FrameParams cal)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(cal);
+        if (cal.IsPositiveFilm) throw new ArgumentException("A positive film uses its endpoints in source calibration.", nameof(cal));
+        return PrepareInput(source.Pixels, Monochrome.Collapse(cal));
+    }
+
+    /// <summary>Prepare the shared input to managed curve edits. In SDR this includes light
+    /// scaling, levels, contrast, highlights and shadows. HDR retains its linear target input.</summary>
+    public static PreparedCurveFrame PrepareManagedCurves(PreparedFilmFrame film, FrameParams cal,
+        IColorManagementEngine colorManagement)
+    {
+        ImageBuffer original = film.Pixels;
+        var pixels = new ImageBuffer(original.Width, original.Height, (float[])original.Data.Clone())
+            .InheritSourceFrom(original);
+        OutputTarget target = cal.ResolvedOutputTarget;
+        RenderManagedTarget(pixels, cal, target, colorManagement);
+        if (!target.IsExtended) Stage2.PrepareManagedSdrCurves(pixels.Data, cal, target.Space);
+        return new(pixels, film.Fill);
+    }
+
+    /// <summary>Finish a prepared managed render with the current curves and saturation.</summary>
+    public static RenderedFrame RenderManagedCurves(PreparedCurveFrame prepared, FrameParams cal)
+    {
+        ImageBuffer original = prepared.Pixels;
+        var pixels = new ImageBuffer(original.Width, original.Height, (float[])original.Data.Clone())
+            .InheritSourceFrom(original);
+        OutputTarget target = cal.ResolvedOutputTarget;
+        FinishManagedTarget(pixels, prepared.Fill, cal, target, curvesPrepared: true);
+        return DescribeRenderedPixels(pixels, cal, ColorPipelineVersion.ManagedV2);
+    }
+
+    /// <summary>Determine whether the managed SDR preview can use the resident Metal finish.</summary>
+    public static bool CanTryManagedMetalPreview(PreparedFilmFrame film, FrameParams cal, int longEdge, bool reuseInput)
+    {
+        if (cal.OutputIntent == OutputIntent.None || cal.ResolvedOutputTarget.IsExtended
+            || cal.ResolvedOutputSpace.Transfer != TransferFunction.SrgbPiecewise) return false;
+        var pixels = film.Pixels;
+        var (width, height) = Resample.LongEdgeSize(pixels.Width, pixels.Height, longEdge, allowUpscale: false);
+        return GpuAcceleration.CanGradePreview(pixels, width, height, reuseInput, hsl: cal.HasHslAdjustments);
+    }
+
+    /// <summary>Apply the managed curves, saturation and HSL, then resize in linear light on Metal.
+    /// Only the encoded preview is read back. Calibration checks it against the CPU rendition.</summary>
+    public static bool TryRenderManagedMetalPreview(PreparedCurveFrame prepared, FrameParams cal, int longEdge,
+        bool reuseInput, [NotNullWhen(true)] out RenderedFrame? preview, out (int W, int H) fullSize)
+    {
+        var source = prepared.Pixels;
+        fullSize = (source.Width, source.Height);
+        preview = null;
+        var (width, height) = Resample.LongEdgeSize(source.Width, source.Height, longEdge, allowUpscale: false);
+        ColorSpaceDef space = cal.ResolvedOutputSpace;
+        if (cal.OutputIntent == OutputIntent.None || cal.ResolvedOutputTarget.IsExtended
+            || space.Transfer != TransferFunction.SrgbPiecewise
+            || !GpuAcceleration.CanGradePreview(source, width, height, reuseInput, hsl: cal.HasHslAdjustments)) return false;
+
+        if (!PrepareMetalGrade(cal, space, prepared.Fill is not null, 0, out var curves, out var grade)) return false;
+
+        float[] Cpu() => ResizeMetalReference(RenderManagedCurves(prepared, cal), space, width, height);
+
+        if (!GpuAcceleration.TryGradePreview(source, prepared.Fill, width, height, reuseInput, curves, grade, Cpu, out var resized))
+            return false;
+        preview = DescribeRenderedPixels(new ImageBuffer(width, height, resized).InheritSourceFrom(source),
+            cal, ColorPipelineVersion.ManagedV2);
+        return true;
+    }
+
+    /// <summary>Can the fit preview use the endpoint tables and fused managed SDR pass?</summary>
+    public static bool CanTryMetalNegativePreview(WorkingFrame source, FrameParams cal, int longEdge)
+    {
+        if (cal.IsPositiveFilm || cal.OutputIntent == OutputIntent.None
+            || cal.ResolvedOutputTarget.IsExtended || cal.ResolvedOutputSpace.Transfer != TransferFunction.SrgbPiecewise
+            || !string.IsNullOrWhiteSpace(cal.PrintLut) || cal.Rotation != 0.0)
+            return false;
+
+        ImageBuffer pixels = source.Pixels;
+        if (RegionRender.MetalPreviewGridFor(pixels, cal) is not { } grid) return false;
+        var (width, height) = Resample.LongEdgeSize(grid.Width, grid.Height, longEdge, allowUpscale: false);
+        return GpuAcceleration.CanGradePreview(pixels, width, height, reuseInput: true, grid, hsl: cal.HasHslAdjustments);
+    }
+
+    /// <summary>Invert the resident corrected negative, grade it and read back only the fit preview.</summary>
+    public static bool TryRenderMetalNegativePreview(WorkingFrame source, PreparedNegativeFrame negative,
+        FrameParams cal, IColorManagementEngine colorManagement, int longEdge, [NotNullWhen(true)] out RenderedFrame? preview)
+    {
+        preview = null;
+        if (!CanTryMetalNegativePreview(source, cal, longEdge) || !negative.FitsDensityTables) return false;
+        FrameParams physical = Monochrome.Collapse(cal);
+        if (Inversion.BuildDisplayTables(physical) is not { } tables) return false;
+
+        ImageBuffer input = negative.Pixels;
+        if (RegionRender.MetalPreviewGridFor(input, cal) is not { } grid) return false;
+        var (width, height) = Resample.LongEdgeSize(grid.Width, grid.Height, longEdge, allowUpscale: false);
+        ColorSpaceDef space = cal.ResolvedOutputSpace;
+        Stage2OpPlan plan = Stage2OpPlan.From(cal);
+        bool beforeCurves = plan.LightScaling.HasAny || plan.DoLevels || plan.DoContrast;
+        if (beforeCurves)
+        {
+            // Generate the separable light/levels/contrast map with the export operations.
+            // Its input is the linear-light code addressed by the target's forward TRC.
+            const int size = 65536;
+            var samples = new float[3 * size];
+            float[] forward = Srgb.ForwardLut;
+            for (int i = 0; i < size; i++) samples[3*i] = samples[3*i+1] = samples[3*i+2] = forward[i];
+            FrameParams separable = cal.Clone();
+            separable.Highlights = separable.Shadows = 0.0;
+            Stage2.PrepareManagedSdrCurves(samples, separable, space);
+            Array.Resize(ref tables, 6 * size);
+            for (int i = 0; i < size; i++)
+            {
+                tables[3*size + i] = samples[3*i];
+                tables[4*size + i] = samples[3*i+1];
+                tables[5*size + i] = samples[3*i+2];
+            }
+        }
+        int flags = 128 | (beforeCurves ? 256 : 0) | (plan.DoHighlightsShadows ? 512 : 0);
+        if (!PrepareMetalGrade(cal, space, negative.SprocketMask is not null, flags,
+            out var curves, out var grade)) return false;
+
+        float[] negativeGrade = [.. ColorSpaces.Convert(ColorPipeline.Working, space).Cast<double>().Select(v => (float)v),
+            plan.ShadowAmount, plan.ShadowGamma, plan.HighlightAmount, plan.HighlightGamma];
+        float[] Cpu() => ResizeMetalReference(RenderPreparedFilm(PrepareFilm(source, cal, negative), cal,
+            ColorPipelineVersion.ManagedV2, colorManagement), space, width, height);
+
+        if (!GpuAcceleration.TryNegativePreview(input, negative.SprocketMask, width, height, grid, curves, grade, tables, negativeGrade, Cpu,
+            out var resized)) return false;
+        preview = DescribeRenderedPixels(new ImageBuffer(width, height, resized).InheritSourceFrom(input),
+            cal, ColorPipelineVersion.ManagedV2);
+        return true;
+    }
+
+    private static bool PrepareMetalGrade(FrameParams cal, ColorSpaceDef space, bool fill, int flags,
+        out float[] curves, out MetalPreviewGrade grade)
+    {
+        Stage2OpPlan plan = Stage2OpPlan.From(cal);
+        Stage2Luma luma = Stage2Luma.For(space);
+        const int curveLength = Stage2CurveLut.Size * 4;
+        bool hsl = cal.HasHslAdjustments;
+        curves = new float[curveLength + (hsl ? HslMixer.HueSampleCount * 3 : 0)];
+        flags |= (plan.PreserveHue ? 16 : 0) | (plan.DoSaturation ? 32 : 0) | (fill ? 64 : 0);
+        float[]?[] tables = [plan.LutM, plan.LutR, plan.LutG, plan.LutB];
+        for (int i = 0; i < tables.Length; i++)
+        {
+            if (tables[i] is not { } table) continue;
+            flags |= 1 << i;
+            table.CopyTo(curves, i * Stage2CurveLut.Size);
+        }
+        if (hsl)
+        {
+            flags |= MetalPreviewGrade.HslFlag;
+            HslMixer.WritePreviewTable(cal.Hsl, curves.AsSpan(curveLength));
+        }
+        grade = new MetalPreviewGrade(flags, luma.R, luma.G, luma.B, plan.SaturationFactor);
+        return float.IsFinite(plan.SaturationFactor) && Array.TrueForAll(curves, float.IsFinite);
+    }
+
+    private static float[] ResizeMetalReference(RenderedFrame reference, ColorSpaceDef space, int width, int height)
+    {
+        OutputRender.Decode(reference.Pixels.Data, space);
+        float[] result = Resample.ResizeOnCpu(reference.Pixels, width, height);
+        OutputRender.Encode(result, space);
+        return result;
+    }
+
     private static void FinishManaged(ImageBuffer pixels, bool[]? fill, FrameParams cal,
         IColorManagementEngine colorManagement)
     {
         OutputTarget target = cal.ResolvedOutputTarget;
-        ColorPipeline.ToOutputTargetFor(
-            pixels.Data,
-            cal,
-            target,
-            ColorPipelineVersion.ManagedV2,
-            colorManagement);
+        RenderManagedTarget(pixels, cal, target, colorManagement);
+        FinishManagedTarget(pixels, fill, cal, target, curvesPrepared: false);
+    }
 
+    private static void RenderManagedTarget(ImageBuffer pixels, FrameParams cal, OutputTarget target,
+        IColorManagementEngine colorManagement) =>
+        ColorPipeline.ToOutputTargetFor(pixels.Data, cal, target, ColorPipelineVersion.ManagedV2, colorManagement);
+
+    private static void FinishManagedTarget(ImageBuffer pixels, bool[]? fill, FrameParams cal, OutputTarget target,
+        bool curvesPrepared)
+    {
         if (target.IsExtended)
         {
-            // The shoulder itself ran inside step 4, exactly where the SDR rendering runs
-            // its own — they are one family of curves and differ only in where they aim
-            // (D-021). Stage 2 then runs against the roll's own range (D-032), and what is
-            // left is the same guard the display-referred path ends with: exposure is
-            // multiplicative and levels/contrast/curves are open-ended above, so they can push
-            // a rendered value back past the ceiling the shoulder established.
             Stage2.ApplyManagedToExtendedTarget(pixels.Data, cal, target.HighlightHeadroom);
             HighlightRolloff.BoundAbove(pixels.Data, target.HighlightHeadroom);
-
+        }
+        else if (curvesPrepared)
+        {
+            Stage2.ApplyPreparedManagedSdrCurves(pixels.Data, cal, target.Space);
         }
         else
         {
@@ -378,15 +550,60 @@ public static class Pipeline
     /// A pixel the rotation's bilinear blends with fill counts as fill: in the linear domain the
     /// fill is far above every picture value, so any share of it dominates the blend.
     /// </summary>
-    private static ImageBuffer ProcessFrame(ImageBuffer img, FrameParams cal, bool trackFill, out bool[]? fill)
+    private static ImageBuffer ProcessFrame(ImageBuffer img, FrameParams cal, bool trackFill, out bool[]? fill,
+        PreparedNegativeFrame? negative = null)
     {
         fill = null;
-        // Black-and-white rolls run the whole rest of this method on COLLAPSED parameters: one pair
-        // of endpoints, no white balance, no channel curves. Monochrome.Collapse returns the input
-        // untouched for a colour roll, and works on a copy for a black-and-white one, so the user's
-        // stored grade survives switching the roll back.
         cal = Monochrome.Collapse(cal);
+        var input = negative ?? PrepareInput(img, cal);
+        ImageBuffer src = input.Pixels;
+        bool[]? sprocketMask = input.SprocketMask;
+        double[]? chromaAmp = cal.IsPositiveFilm ? null : cal.DecoupleChromaAmp;
+        double[,]? chromaMatrix = cal.IsPositiveFilm ? null : ResolveChromaMatrix(cal);
+        // Pre-inversion corrections already own this buffer when they copied or resampled
+        // the source. Density inversion reads and writes only the current RGB triplet.
+        ImageBuffer result = cal.IsPositiveFilm ? src
+            : negative is not null || ReferenceEquals(src, img) ? Inversion.Invert(src, cal, chromaAmp, chromaMatrix)
+            : Inversion.InvertInPlace(src, cal, chromaAmp, chromaMatrix);
+        if (negative is not null && !ReferenceEquals(src, img))
+        {
+            result.InheritSourceFrom(src);
+            result.SourceQuantisationStep = 0;
+        }
 
+        // Apply sprocket mask after inversion + black floor: fill masked pixels white.
+        if (sprocketMask != null)
+            Sprocket.ApplyMask(result.Data, sprocketMask);
+
+        // ── Geometry (export path): orientation → straighten → crop ───────────
+        if (cal.QuarterTurns != 0 || cal.FlipH || cal.FlipV)
+            result = Geometry.ApplyOrientation(result, cal.QuarterTurns, cal.FlipH, cal.FlipV);
+        if (cal.Rotation != 0.0)
+            result = Geometry.ApplyRotation(result, cal.Rotation);
+        if (cal.CropRect != null)
+            result = Geometry.ApplyCrop(result, cal.CropRect.Value);
+
+        if (trackFill && (sprocketMask != null || cal.Rotation != 0.0))
+            fill = MapFillThroughGeometry(sprocketMask, src.Width, src.Height, cal);
+
+
+        // ── Output intent gate ────────────────────────────────────────────────
+        if (cal.OutputIntent == OutputIntent.None)
+            return result;
+
+        // ── Step 4 + Stage 2 (BASIC) ──────────────────────────────────────────────
+        //    Stage2.ApplyChain performs the step-4 conversion (ACEScg → the roll's output
+        //    space, primaries and gamma together) and then runs WB → exposure → levels →
+        //    contrast → hi/sh → curves → saturation IN that space, as one fused pass.
+        //    The result is display-encoded in cal.ResolvedOutputSpace — which is what both
+        //    the preview and the exported file use, so the two agree by construction.
+        Stage2.ApplyChain(result.Data, cal, cal.ResolvedOutputSpace, encodeExit: true);
+        if (fill is not null) Sprocket.ApplyMask(result.Data, fill);
+        return result;
+    }
+
+    private static PreparedNegativeFrame PrepareInput(ImageBuffer img, FrameParams cal)
+    {
         // ── Pre-inversion linear-domain corrections (distortion → vignette) ───────
         // Order mirrors pipeline.py: (lensfun) → distortion → (lcc) → vignette → (decouple).
         //
@@ -486,43 +703,7 @@ public static class Pipeline
         // read as three dye layers). See Monochrome.
         if (cal.Monochrome) Monochrome.FoldInPlace(src.Data);
 
-        double[]? chromaAmp = cal.IsPositiveFilm ? null : cal.DecoupleChromaAmp;
-        double[,]? chromaMatrix = cal.IsPositiveFilm ? null : ResolveChromaMatrix(cal);
-        // Pre-inversion corrections already own this buffer when they copied or resampled
-        // the source. Density inversion reads and writes only the current RGB triplet.
-        ImageBuffer result = cal.IsPositiveFilm ? src
-            : ReferenceEquals(src, img) ? Inversion.Invert(src, cal, chromaAmp, chromaMatrix)
-            : Inversion.InvertInPlace(src, cal, chromaAmp, chromaMatrix);
-
-        // Apply sprocket mask after inversion + black floor: fill masked pixels white.
-        if (sprocketMask != null)
-            Sprocket.ApplyMask(result.Data, sprocketMask);
-
-        // ── Geometry (export path): orientation → straighten → crop ───────────
-        if (cal.QuarterTurns != 0 || cal.FlipH || cal.FlipV)
-            result = Geometry.ApplyOrientation(result, cal.QuarterTurns, cal.FlipH, cal.FlipV);
-        if (cal.Rotation != 0.0)
-            result = Geometry.ApplyRotation(result, cal.Rotation);
-        if (cal.CropRect != null)
-            result = Geometry.ApplyCrop(result, cal.CropRect.Value);
-
-        if (trackFill && (sprocketMask != null || cal.Rotation != 0.0))
-            fill = MapFillThroughGeometry(sprocketMask, src.Width, src.Height, cal);
-
-
-        // ── Output intent gate ────────────────────────────────────────────────
-        if (cal.OutputIntent == OutputIntent.None)
-            return result;
-
-        // ── Step 4 + Stage 2 (BASIC) ──────────────────────────────────────────────
-        //    Stage2.ApplyChain performs the step-4 conversion (ACEScg → the roll's output
-        //    space, primaries and gamma together) and then runs WB → exposure → levels →
-        //    contrast → hi/sh → curves → saturation IN that space, as one fused pass.
-        //    The result is display-encoded in cal.ResolvedOutputSpace — which is what both
-        //    the preview and the exported file use, so the two agree by construction.
-        Stage2.ApplyChain(result.Data, cal, cal.ResolvedOutputSpace, encodeExit: true);
-        if (fill is not null) Sprocket.ApplyMask(result.Data, fill);
-        return result;
+        return new(src, sprocketMask, ownsPixels: !ReferenceEquals(src, img));
     }
 
     /// <summary>

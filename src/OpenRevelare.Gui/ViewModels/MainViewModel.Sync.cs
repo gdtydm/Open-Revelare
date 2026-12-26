@@ -265,27 +265,8 @@ public partial class MainViewModel
             if (Sync.CalLens) { d.LensCorrectionDiagnostic = s.LensCorrectionDiagnostic; d.EmbeddedLens = s.EmbeddedLens?.Copy(); d.LensCorrectionOrigin = s.LensCorrectionOrigin; d.LensCorrectionHasVignette = s.LensCorrectionHasVignette; d.DistortionK1 = s.DistortionK1; d.VignetteAmount = s.VignetteAmount; d.VignetteFalloff = s.VignetteFalloff; d.LccFlatField = s.LccFlatField; d.Lensfun = s.Lensfun; d.LensfunEnabled = s.LensfunEnabled; }
             d.OutputIntent = s.OutputIntent;   // intent is roll-uniform
         }
-        if (scene)
-        {
-            if (Sync.SceneWb) d.WbGains = (double[])s.WbGains.Clone();
-            if (Sync.SceneExposure) d.ExposureEv = s.ExposureEv;
-            if (Sync.SceneTone)
-            {
-                d.BlackPoint = s.BlackPoint; d.WhitePoint = s.WhitePoint; d.Contrast = s.Contrast;
-                d.Highlights = s.Highlights; d.Shadows = s.Shadows; d.Saturation = s.Saturation;
-            }
-            if (Sync.SceneCurves)
-            {
-                d.CurvePointsM = new List<(double, double)>(s.CurvePointsM);
-                d.CurvePointsR = new List<(double, double)>(s.CurvePointsR);
-                d.CurvePointsG = new List<(double, double)>(s.CurvePointsG);
-                d.CurvePointsB = new List<(double, double)>(s.CurvePointsB);
-                d.CurvePreserveHue = s.CurvePreserveHue;
-                // Travels WITH the points — the flag says how to read them, so copying one
-                // without the other would re-anchor the curve on the receiving frames.
-                d.CurveHasEndpoints = s.CurveHasEndpoints;
-            }
-        }
+        if (scene) FrameEditVersion.CopyScene(s, d, Sync.SceneWb, Sync.SceneExposure,
+            Sync.SceneTone, Sync.SceneCurves);
     }
 
     /// <summary>

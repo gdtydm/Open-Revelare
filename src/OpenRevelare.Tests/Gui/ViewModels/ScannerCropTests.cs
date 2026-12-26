@@ -184,6 +184,7 @@ public sealed class ScannerCropTests
         {
             vm.StatusText = "";
             show();
+            await vm.ScheduledRenderTask.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Contains("empty region", vm.StatusText);
         }
     }

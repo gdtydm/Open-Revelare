@@ -70,6 +70,8 @@
                             </MenuItem.Icon>
                         </MenuItem>
                         <Separator />
+                        <MenuItem Header="{i18n:T '快照与历史'}" Click="OnFrameVersionsClick" IsEnabled="{Binding CanUseFrameVersions}" />
+                        <MenuItem Header="{i18n:T '成片预设'}" Click="OnScenePresetsClick" IsEnabled="{Binding CanUseFrameVersions}" />
                         <MenuItem Header="{i18n:T '重置本帧成片调整'}" Click="OnResetClick" IsEnabled="{Binding HasImage}" />
                         <Separator />
                         <MenuItem Header="{i18n:T '复制（按当前面板）'}" InputGesture="{i18n:Accel 'C'}"
@@ -240,6 +242,11 @@
                                 ToolTip.Tip="{i18n:T '编辑：重做（Ctrl+Y）'}">
                             <ctl:Icon Data="{StaticResource IcoRedo}" />
                         </Button>
+                        <ToggleButton Name="FrameVersionsButton" Classes="icon" Click="OnFrameVersionsClick"
+                                      IsEnabled="{Binding CanUseFrameVersions}"
+                                      AutomationProperties.Name="{i18n:T '快照与历史'}" ToolTip.Tip="{i18n:T '快照与历史'}">
+                            <ctl:Icon Data="{StaticResource IcoHistory}" />
+                        </ToggleButton>
                         <Button Name="ResetButton" Classes="icon" Click="OnResetClick" IsEnabled="{Binding HasImage}"
                                 AutomationProperties.Name="{i18n:T '重置本帧成片调整'}"
                                 ToolTip.Tip="{i18n:T '重置本帧成片调整，保留底片校准、裁切与修复。'}">
@@ -551,8 +558,10 @@
             </Border>
             <GridSplitter Name="FilmRailSplitter" Grid.Column="1" Classes="paneSplitter" />
 
-            <!-- Col 2 — preview (top bar / viewer / bottom bar) -->
-            <Grid Name="PreviewWorkspace" Grid.Column="2" RowDefinitions="Auto,Auto,*,Auto" Margin="0">
+            <!-- Col 2 — optional history panel and preview -->
+            <Grid Grid.Column="2" ColumnDefinitions="Auto,*">
+            <views:FrameVersionsPane Name="FrameHistoryPane" Width="222" IsVisible="False" />
+            <Grid Name="PreviewWorkspace" Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto" Margin="0">
                 <StackPanel Grid.Row="0" Background="{DynamicResource ChromeBrush}">
                 <Border Name="PreviewToolbar" Height="34" Padding="8,4" Background="{DynamicResource ChromeBrush}"
                         BorderBrush="{DynamicResource BorderSoftBrush}" BorderThickness="0,0,0,1">
@@ -630,7 +639,8 @@
                                                 ToolTip.Tip="{i18n:T '笔刷大小（[ / ]）'}">
                                         <ctl:Icon Data="{StaticResource IcoBrushSize}" Foreground="{DynamicResource TextDimBrush}"
                                                   VerticalAlignment="Center" />
-                                        <Slider Name="DustRadiusSlider" Width="78" Minimum="0.001" Maximum="0.03"
+                                        <ctl:ResettableSlider Name="DustRadiusSlider" Width="78" Minimum="0.001" Maximum="0.03"
+                                                DefaultValue="0.006" ToolTip.Tip="{i18n:T '双击重置'}"
                                                 Value="{Binding DustBrushSize}" VerticalAlignment="Center"
                                                 AutomationProperties.Name="{i18n:T '笔刷大小'}" />
                                         <TextBlock Classes="readout" Text="{Binding DustBrushSize, StringFormat={}{0:P1}}"
@@ -715,7 +725,8 @@
                                                             </Grid>
                                                             <Grid ColumnDefinitions="80,*">
                                                                 <TextBlock Text="{i18n:T '灵敏度'}" VerticalAlignment="Center" />
-                                                                <Slider Name="DustSensitivity" Grid.Column="1" Minimum="0.5" Maximum="2" Value="1"
+                                                                <ctl:ResettableSlider Name="DustSensitivity" Grid.Column="1" Minimum="0.5" Maximum="2" Value="1"
+                                                                    DefaultValue="1" ToolTip.Tip="{i18n:T '双击重置'}"
                                                                     AutomationProperties.Name="{i18n:T '灵敏度'}" />
                                                             </Grid>
                                                         </StackPanel>
@@ -1143,6 +1154,7 @@
                     </Grid>
                 </Border>
             </Grid>
+            </Grid>
             <GridSplitter Name="InspectorSplitter" Grid.Column="3" Classes="paneSplitter" />
 
             <!-- Scopes and sync stay pinned around the scrolling inspector. -->
@@ -1232,7 +1244,15 @@
                         <Border Name="ScopeBezel" IsVisible="{Binding #ScopeCollapseBtn.IsChecked}">
                             <Grid Name="ScopePlotHost" Height="156">
                                 <ctl:HistogramView Data="{Binding Histogram}" IsVisible="{Binding ShowHistogram}"
-                                                   DisplayHeadroom="{Binding DisplayHdrHeadroom}" ToolTip.Tip="{Binding HistogramTooltip}" />
+                                                   IsLinear="{Binding HistogramLinear}" Focusable="True"
+                                                   DisplayHeadroom="{Binding DisplayHdrHeadroom}" ToolTip.Tip="{Binding HistogramTooltip}">
+                                    <ctl:HistogramView.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="{i18n:T '直方图使用线性纵轴'}" ToggleType="CheckBox"
+                                                      IsChecked="{Binding HistogramLinear, Mode=TwoWay}" />
+                                        </ContextMenu>
+                                    </ctl:HistogramView.ContextMenu>
+                                </ctl:HistogramView>
                                 <ctl:WaveformView Data="{Binding Waveform}" IsVisible="{Binding ShowWaveform}"
                                                   ToolTip.Tip="{i18n:T '波形：横轴是画面的横向位置，纵轴是显示亮度，三通道叠加。中性是灰的，偏色会看到通道上下分开；整幅渐变（灯板不匀、翻拍架偏斜）在直方图上看不出来，在这里一眼可见。'}" />
                                 <ctl:WaveformView Data="{Binding Waveform}" IsVisible="{Binding ShowScope}" IsParade="True"
@@ -1607,6 +1627,9 @@
                                 </Style>
                             </Border.Styles>
                             <StackPanel Spacing="0" Margin="0,0,0,12">
+                                <Button Margin="12,8,12,0" HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Center" Click="OnScenePresetsClick"
+                                        IsEnabled="{Binding CanUseFrameVersions}" Content="{i18n:T '成片预设'}" />
                                 <StackPanel Margin="12,8,12,6">
                                     <ctl:SliderRow Label="{i18n:T '曝光'}" IsVisible="{Binding IsNegativeFilm}" Minimum="-3" Maximum="3" Decimals="2" Increment="0.1" DefaultValue="0" Value="{Binding ExposureEv}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
                                                    ToolTip.Tip="{i18n:T '成片曝光：改变最终照片亮度，不重新解释底片曝光位置。'}" />
@@ -1678,6 +1701,74 @@
 
                                 <Expander Classes="inspectorSection" Header="{i18n:T '色调曲线'}">
                                     <ctl:CurveEditor Name="Curves" />
+                                </Expander>
+
+                                <Expander Name="HslExpander" Classes="inspectorSection" Header="HSL"
+                                          IsVisible="{Binding IsColourRoll}">
+                                    <StackPanel Spacing="5" IsEnabled="{Binding HasImage}">
+                                        <StackPanel.Styles>
+                                            <Style Selector="ListBox.hslTabs ListBoxItem">
+                                                <Setter Property="Padding" Value="4,3" />
+                                                <Setter Property="MinHeight" Value="26" />
+                                                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                                <Setter Property="FontSize" Value="{DynamicResource FontSm}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
+                                            </Style>
+                                            <Style Selector="ListBox.hslTabs ListBoxItem:selected">
+                                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                            </Style>
+                                            <Style Selector="Border.hslBand.hslSelected">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                <Setter Property="Background" Value="{DynamicResource GrooveBrush}" />
+                                            </Style>
+                                        </StackPanel.Styles>
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <ListBox Name="HslTabs" Classes="hslTabs" SelectedIndex="{Binding HslViewIndex, Mode=TwoWay}"
+                                                     Background="{DynamicResource GrooveBrush}" Margin="0"
+                                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                     AutomationProperties.Name="{i18n:T 'HSL 调整类型'}">
+                                                <ListBox.ItemsPanel>
+                                                    <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
+                                                </ListBox.ItemsPanel>
+                                                <ListBoxItem Content="{i18n:T '色相'}" />
+                                                <ListBoxItem Content="{i18n:T '饱和度'}" />
+                                                <ListBoxItem Content="{i18n:T '明度'}" />
+                                                <ListBoxItem Content="{i18n:T '全部'}" />
+                                            </ListBox>
+                                            <ToggleButton Name="HslSampleBtn" Grid.Column="1" Classes="sampling" Margin="7,0,0,0"
+                                                          Click="OnSampleHslClick" Padding="6,3"
+                                                          ToolTip.Tip="{i18n:T '从照片中选取颜色'}"
+                                                          AutomationProperties.Name="{i18n:T '从照片中选取颜色'}">
+                                                <ctl:Icon Data="{StaticResource IcoMarquee}" />
+                                            </ToggleButton>
+                                        </Grid>
+                                        <ItemsControl Name="HslGroupsList" ItemsSource="{Binding VisibleHslGroups}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:MainViewModel+HslSliderGroup">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Caption}" IsVisible="{Binding ShowCaption}" Classes="fieldLabel"
+                                                                   FontWeight="SemiBold" Margin="7,9,0,2" />
+                                                        <ItemsControl ItemsSource="{Binding Rows}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="vm:MainViewModel+HslSlider">
+                                                                    <Border Classes="hslBand" Classes.hslSelected="{Binding IsSelected}"
+                                                                            BorderThickness="1" CornerRadius="4" Padding="5,0,3,0">
+                                                                        <Grid ColumnDefinitions="Auto,*">
+                                                                            <Border Width="4" Height="11" CornerRadius="2" Margin="0,0,6,0" Background="{Binding Swatch}" />
+                                                                            <ctl:SliderRow Grid.Column="1" Label="{Binding Label}" TrackBrush="{Binding Track}"
+                                                                                           AutomationProperties.Name="{Binding Label}"
+                                                                                           Minimum="-100" Maximum="100" Decimals="0" Increment="1"
+                                                                                           HoverKeyStep="1" DefaultValue="0" Bipolar="True" Value="{Binding Value}" />
+                                                                        </Grid>
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
                                 </Expander>
 
                             </StackPanel>

@@ -57,6 +57,37 @@ public class PathAChromaMatrixTests
                 $"{what}: channel {c} rendered {px[c]:F5}, expected {expected:F5} (all three must agree)");
     }
 
+    [Fact]
+    public void Full_frame_endpoint_tables_match_the_direct_inversion_across_edits()
+    {
+        float[] samples = new float[256 * 3];
+        var random = new Random(31);
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = random.NextSingle() * 1.3f - 0.02f;
+        samples[0] = 0f;
+        samples[1] = 1f;
+        samples[2] = 1.4f;
+        var strip = new ImageBuffer(256, 1, samples);
+        var full = new ImageBuffer(512, 512);
+        for (int i = 0; i < full.Data.Length; i += samples.Length)
+            Array.Copy(samples, 0, full.Data, i, samples.Length);
+        var p = Params();
+
+        foreach (Action edit in new Action[]
+        {
+            () => p.DMinPerChannel[0] += 0.03,
+            () => p.DMaxPerChannel[1] -= 0.17,
+            () => p.TBase[2] -= 0.1,
+        })
+        {
+            edit();
+            float[] expected = Inversion.Invert(strip, p, blackFloor: 0.03).Data;
+            float[] actual = Inversion.Invert(full, p, blackFloor: 0.03).Data;
+            for (int i = 0; i < actual.Length; i += expected.Length)
+                Assert.True(expected.AsSpan().SequenceEqual(actual.AsSpan(i, expected.Length)));
+        }
+    }
+
     [Theory]
     [InlineData(1.3, 1.3)]
     [InlineData(1.6, 1.6)]

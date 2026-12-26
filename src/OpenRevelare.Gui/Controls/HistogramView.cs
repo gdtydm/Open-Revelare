@@ -169,9 +169,7 @@ public sealed class HistogramData
 }
 
 /// <summary>
-/// RGB overlay histogram — self-drawn port of Python's <c>gui/histogram_widget.py</c>:
-/// semi-transparent per-channel fill + stroke, vertical ceiling at the 99.5th-percentile
-/// count so black/white spikes don't crush the mid-tones.
+/// RGB overlay with a common pixel-count axis for all three channels.
 /// </summary>
 public sealed class HistogramView : Control
 {
@@ -195,6 +193,11 @@ public sealed class HistogramView : Control
 
     public HistogramData? Data { get => GetValue(DataProperty); set => SetValue(DataProperty, value); }
 
+    public static readonly StyledProperty<bool> IsLinearProperty =
+        AvaloniaProperty.Register<HistogramView, bool>(nameof(IsLinear));
+
+    public bool IsLinear { get => GetValue(IsLinearProperty); set => SetValue(IsLinearProperty, value); }
+
     /// <summary>
     /// How far above SDR white the display under the window can show, as a multiple. Draws the
     /// "the panel stops here" marker in the extended zone; one means unknown or SDR and draws
@@ -211,7 +214,7 @@ public sealed class HistogramView : Control
 
     static HistogramView()
     {
-        AffectsRender<HistogramView>(DataProperty);
+        AffectsRender<HistogramView>(DataProperty, IsLinearProperty);
         AffectsRender<HistogramView>(DisplayHeadroomProperty);
         AffectsRender<HistogramView>(BackgroundProperty, GridBrushProperty, AxisBrushProperty, WhiteMarkerBrushProperty, ClipMarkerBrushProperty);
     }
@@ -243,9 +246,14 @@ public sealed class HistogramView : Control
         if (d is { IsExtended: true }) DrawExtendedZone(ctx, d, w, ph);
         if (d is not null)
         {
-            DrawChannel(ctx, d.R, w, ph, Channels[0]);
-            DrawChannel(ctx, d.G, w, ph, Channels[1]);
-            DrawChannel(ctx, d.B, w, ph, Channels[2]);
+            bool linear = IsLinear;
+            double ceiling = AxisCount(SharedPeak(d), linear);
+            if (ceiling > 0)
+            {
+                DrawChannel(ctx, d.R, w, ph, ceiling, linear, Channels[0]);
+                DrawChannel(ctx, d.G, w, ph, ceiling, linear, Channels[1]);
+                DrawChannel(ctx, d.B, w, ph, ceiling, linear, Channels[2]);
+            }
         }
         if (d is { IsExtended: true }) DrawExtendedMarkers(ctx, d, w, ph);
 
@@ -348,29 +356,38 @@ public sealed class HistogramView : Control
         ctx.DrawText(ft, new Point(left, bottom - ft.Height - 0.5));
     }
 
+    internal static float SharedPeak(HistogramData histogram)
+    {
+        // Clipped blacks are still drawn. They do not set the ceiling for the rest of the plot.
+        static float PeakAboveBlack(float[] counts)
+        {
+            float peak = 0;
+            for (int i = 1; i < counts.Length; i++)
+                peak = Math.Max(peak, counts[i]);
+            return peak;
+        }
+
+        return Math.Max(PeakAboveBlack(histogram.R),
+            Math.Max(PeakAboveBlack(histogram.G), PeakAboveBlack(histogram.B)));
+    }
+
+    internal static double AxisCount(float count, bool linear) => linear ? count : Math.Log(1d + count);
+
     private static void DrawChannel(DrawingContext ctx, float[] counts, double w, double h,
-                                    (Color Fill, Color Stroke) col)
+        double ceiling, bool linear, (Color Fill, Color Stroke) col)
     {
         int n = counts.Length;
-        // 99.5th-percentile ceiling so extreme spikes don't crush mid-tones.
-        var sorted = (float[])counts.Clone();
-        Array.Sort(sorted);
-        float peak = sorted[Math.Min((int)(n * 0.995), n - 1)];
-        if (peak <= 0f) peak = 1f;
-
         double baseline = h - 1;
+        double Y(float count) => baseline - Math.Min(AxisCount(count, linear) / ceiling, 1d) * (h - 2);
         var geo = new StreamGeometry();
         using (var gc = geo.Open())
         {
             double x0 = 0.5 * w / n;
-            double y0 = baseline - Math.Min(counts[0] / peak, 1.0) * (h - 2);
             gc.BeginFigure(new Point(x0, baseline), isFilled: true);
-            gc.LineTo(new Point(x0, y0));
-            for (int i = 1; i < n; i++)
+            for (int i = 0; i < n; i++)
             {
                 double x = (i + 0.5) * w / n;
-                double y = baseline - Math.Min(counts[i] / peak, 1.0) * (h - 2);
-                gc.LineTo(new Point(x, y));
+                gc.LineTo(new Point(x, Y(counts[i])));
             }
             gc.LineTo(new Point((n - 0.5) * w / n, baseline));
             gc.EndFigure(true);

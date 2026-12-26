@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using OpenRevelare.Gui.Controls;
+using OpenRevelare.Gui.Services;
 using OpenRevelare.Presentation;
 
 namespace OpenRevelare.Gui.ViewModels;
@@ -15,6 +16,14 @@ public partial class MainViewModel
     [ObservableProperty] private WaveformData? _waveform;
     [ObservableProperty] private VectorscopeData? _vectorscope;
     [ObservableProperty] private bool _vectorscopeZoomed;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HistogramTooltip))]
+    private bool _histogramLinear = Settings.Current.HistogramLinear;
+
+    partial void OnHistogramLinearChanged(bool value)
+    {
+        Settings.Current.HistogramLinear = value;
+        Settings.Save();
+    }
 
     public int AnalysisPlotIndex
     {
@@ -25,8 +34,6 @@ public partial class MainViewModel
             UpdatePresentation(() =>
             {
                 UpdateAnalysisScopes(PreviewScene);
-                if (ShowHistogram && _previewRenderedFrame is { } frame)
-                    Histogram = HistogramData.FromFrame(frame, CurrentTargetHeadroom);
                 OnPropertyChanged(nameof(ShowHistogram));
                 OnPropertyChanged(nameof(ShowWaveform));
                 OnPropertyChanged(nameof(ShowScope));

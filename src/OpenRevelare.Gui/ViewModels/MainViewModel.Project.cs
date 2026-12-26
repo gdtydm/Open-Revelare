@@ -470,8 +470,11 @@ public partial class MainViewModel
                 FrameParams fp = pf.Params;
                 fp.DecoupleMatrix = dm; fp.DecoupleMode = DecoupleMode.Linear; fp.DecoupleChromaMatrix = cm;
                 fp.LccFlatField = incomingLccEnabled ? lcc : null;
-                Frames.Add(new RollFrame(pf.SourcePath, pf.IsVirtual)
-                    { Params = fp, SourceFingerprint = pf.SourceFingerprint });
+                var frame = new RollFrame(pf.SourcePath, pf.IsVirtual)
+                    { Params = fp, SourceFingerprint = pf.SourceFingerprint };
+                frame.EditVersions.AddRange(pf.EditVersions);
+                frame.TrimHistory(Settings.Current.FrameHistorySteps);
+                Frames.Add(frame);
             }
             CurrentFrame = null;   // so the assignment below is a real change, not a no-op
         }
@@ -1181,6 +1184,7 @@ public partial class MainViewModel
         Black = WbMath.BlackPointToSlider(p.BlackPoint);
         White = WbMath.WhitePointToSlider(p.WhitePoint);
         Contrast = p.Contrast; Highlights = p.Highlights; Shadows = p.Shadows; Saturation = p.Saturation;
+        LoadHsl(p.Hsl);
         _curveM = new List<(double, double)>(p.CurvePointsM);
         _curveR = new List<(double, double)>(p.CurvePointsR);
         _curveG = new List<(double, double)>(p.CurvePointsG);

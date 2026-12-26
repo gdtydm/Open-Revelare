@@ -12,6 +12,8 @@ namespace OpenRevelare.Gui.Services;
 /// </summary>
 public static class Settings
 {
+    public const int DefaultFrameHistorySteps = 50;
+
     public sealed class Model
     {
         [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -29,6 +31,14 @@ public static class Settings
         public string Language { get; set; } = "auto";
 
         public double ScopeHeight { get; set; } = ScopeSizing.DefaultHeight;
+        public bool HistogramLinear { get; set; }
+
+        private int _frameHistorySteps = DefaultFrameHistorySteps;
+        public int FrameHistorySteps
+        {
+            get => _frameHistorySteps;
+            set => _frameHistorySteps = Math.Max(1, value);
+        }
 
         // ── Disk cache for Adobe-converted linear DNGs ──────────────────────────
         // Session-scoped, so it never accumulates across runs. Location follows the SOURCE file

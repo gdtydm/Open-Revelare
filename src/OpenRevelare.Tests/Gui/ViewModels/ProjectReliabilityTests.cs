@@ -2,6 +2,7 @@ using BitMiracle.LibTiff.Classic;
 using OpenRevelare.Application;
 using OpenRevelare.Core;
 using OpenRevelare.Gui.Models;
+using OpenRevelare.Gui.Services;
 using OpenRevelare.Gui.ViewModels;
 using Xunit;
 
@@ -40,6 +41,86 @@ public sealed class ProjectReliabilityTests
         string path = Path.Combine(dir, "roll.ncproj");
         Project.Save(path, new Project.Data { Meta = new() { InputType = "tiff", TiffIsLinear = true }, Frames = frames.ToList() });
         return path;
+    }
+
+    [Fact]
+    public async Task History_keeps_the_recent_steps_and_their_predecessor_when_a_project_is_saved()
+    {
+        int steps = Settings.DefaultFrameHistorySteps;
+        string dir = Folder(), source = Image(dir, "frame.tif");
+        var parameters = new FrameParams { ExposureEv = (steps + 5) / 100.0 };
+        var snapshot = FrameEditVersion.Capture("Saved look", DateTimeOffset.UtcNow, new FrameParams());
+        var versions = Enumerable.Range(0, steps + 6).Select(i =>
+            FrameEditVersion.Capture(null, DateTimeOffset.UtcNow, new FrameParams { ExposureEv = i / 100.0 }));
+        string project = ProjectFile(dir, new Project.Frame
+        {
+            SourcePath = source, Params = parameters, EditVersions = [snapshot, .. versions],
+        });
+
+        using var vm = new MainViewModel();
+        await vm.OpenProjectAsync(project);
+        await Settle(vm);
+        vm.EnterDevelop();
+        Assert.Equal(steps + 7, Assert.Single(Project.Load(project).Frames).EditVersions.Count);
+        var loaded = vm.GetFrameVersions(vm.CurrentFrame!);
+        Assert.Single(loaded, version => version.Name == snapshot.Name);
+        Assert.Equal(steps + 1, loaded.Count(version => version.Name is null));
+        Assert.Equal(0.05, loaded.First(version => version.Name is null).Params.ExposureEv);
+
+        vm.ExposureEv = 0.75;
+        Assert.True(await vm.FlushRollAsync());
+        var persisted = Assert.Single(Project.Load(project).Frames).EditVersions;
+        Assert.Single(persisted, version => version.Name == snapshot.Name);
+        Assert.Equal(steps + 1, persisted.Count(version => version.Name is null));
+        Assert.Equal(0.06, persisted.First(version => version.Name is null).Params.ExposureEv);
+        Assert.Equal(0.75, persisted.Last(version => version.Name is null).Params.ExposureEv);
+    }
+
+    [Fact]
+    public async Task Frame_versions_survive_reopening_and_restore_in_one_undo_step()
+    {
+        string dir = Folder(), source = Image(dir, "frame.tif");
+        string project = ProjectFile(dir, new Project.Frame { SourcePath = source });
+        string firstDefault = Loc.F($"快照{1}"), customName = Loc.F($"快照{2}"), nextDefault = Loc.F($"快照{3}");
+        using (var vm = new MainViewModel())
+        {
+            await vm.OpenProjectAsync(project); await Settle(vm);
+            vm.EnterDevelop();
+            vm.Rotation = 4;
+            vm.Contrast = 0.25;
+            await vm.SaveFrameSnapshotAsync(vm.CurrentFrame!, "First edit");
+            await vm.SaveFrameSnapshotAsync(vm.CurrentFrame!, customName);
+            await vm.SaveFrameSnapshotAsync(vm.CurrentFrame!, "");
+            vm.Rotation = -2;
+            Assert.True(await vm.FlushRollAsync());
+        }
+
+        using var reopened = new MainViewModel();
+        await reopened.OpenProjectAsync(project); await Settle(reopened);
+        reopened.EnterDevelop();
+        var frame = reopened.CurrentFrame!;
+        var versions = reopened.GetFrameVersions(frame);
+        var snapshot = Assert.Single(versions, v => v.Name == "First edit");
+        Assert.Single(versions, v => v.Name == firstDefault);
+        Assert.Single(versions, v => v.Name == customName);
+        await reopened.SaveFrameSnapshotAsync(frame, "  ");
+        Assert.Single(reopened.GetFrameVersions(frame), v => v.Name == nextDefault);
+        Assert.Contains(versions, v => v.Name is null && v.Params.Rotation == -2);
+        Assert.Equal(-2, reopened.Rotation);
+        reopened.RestoreFrameVersion(frame, snapshot);
+        Assert.Equal(4, reopened.Rotation);
+        Assert.Equal(0.25, reopened.Contrast);
+        reopened.Undo();
+        Assert.Equal(-2, reopened.Rotation);
+
+        string presetPath = Path.Combine(dir, "scene.json");
+        reopened.CaptureScenePreset("Look").Save(presetPath);
+        reopened.Contrast = -0.5;
+        reopened.ApplyScenePreset(frame, ScenePreset.Load(presetPath));
+        Assert.Equal(0.25, reopened.Contrast);
+        Assert.Equal(-2, reopened.Rotation);
+        reopened.Undo();
+        Assert.Equal(-0.5, reopened.Contrast);
     }
 
     [Theory]

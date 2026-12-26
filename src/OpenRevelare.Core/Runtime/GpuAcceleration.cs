@@ -35,6 +35,11 @@ public static class GpuAcceleration
     private static long _gpuRuns;
     private static long _resourceFallbacks;
     private static string? _lastResourceFallback;
+    private static string? _previewFailure;
+    private static string? _negativePreviewFailure;
+    private static string? _hslPreviewFailure;
+    private static string? _negativeHslPreviewFailure;
+    private static int _releasePreview;
     private static volatile GpuAccelerationMode _mode = Environment.GetEnvironmentVariable("OPENREVELARE_GPU")?.ToLowerInvariant() switch
     {
         "off" => GpuAccelerationMode.Off,
@@ -60,7 +65,12 @@ public static class GpuAcceleration
     /// <summary>Reading diagnostics does not initialize the GPU or compile shaders.</summary>
     public static string Diagnostics => $"{Mode}; backend={Backend}; runs={Interlocked.Read(ref _gpuRuns)}; " +
         $"resourceFallbacks={Interlocked.Read(ref _resourceFallbacks)}; lastResourceFallback={_lastResourceFallback ?? "none"}; " +
-        (_failure ?? (_session is null ? "not initialized" : "ready")) + $"; HEIC={HeicIO.EncoderDiagnostics}";
+        (_failure ?? (_session is null ? "not initialized" : "ready")) +
+        (_previewFailure is null ? "" : $"; preview={_previewFailure}") +
+        (_negativePreviewFailure is null ? "" : $"; negativePreview={_negativePreviewFailure}") +
+        (_hslPreviewFailure is null ? "" : $"; hslPreview={_hslPreviewFailure}") +
+        (_negativeHslPreviewFailure is null ? "" : $"; negativeHslPreview={_negativeHslPreviewFailure}") +
+        $"; HEIC={HeicIO.EncoderDiagnostics}";
     private static string Backend => OperatingSystem.IsWindows() ? "DirectCompute" : OperatingSystem.IsMacOS() ? "Metal" : "CPU";
 
     public static void ReleaseResources()
@@ -71,6 +81,77 @@ public static class GpuAcceleration
     public static GpuWorkloadMeasurement[] Measurements()
     {
         lock (Gate) return Decisions.Values.ToArray();
+    }
+
+    /// <summary>Retire the resident preview on the compute lane without blocking a frame switch.</summary>
+    public static void ReleasePreview()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        Interlocked.Exchange(ref _releasePreview, 1);
+        if (!Monitor.TryEnter(Gate)) return;
+        try { ReleasePreviewOnLane(); }
+        finally { Monitor.Exit(Gate); }
+    }
+
+    private static void ReleasePreviewOnLane()
+    {
+        if (Interlocked.Exchange(ref _releasePreview, 0) != 0 && _session is { } session)
+            session.ReleasePreview();
+    }
+
+    private enum PreviewPath { None, Grade, Negative, HslGrade, HslNegative }
+    private const string HslKeySuffix = ":hsl";
+
+    private static PreviewPath PreviewPathFor(bool negative, bool hsl) => negative
+        ? (hsl ? PreviewPath.HslNegative : PreviewPath.Negative)
+        : (hsl ? PreviewPath.HslGrade : PreviewPath.Grade);
+
+    private static string PreviewKey(ImageBuffer source, int width, int height, bool reuseInput, bool negative, bool hsl) =>
+        $"{(negative ? "metal-negative-preview" : "metal-preview")}:{(reuseInput ? "resident" : "upload")}:{Bucket(source.PixelCount)}:{Bucket((long)width * height)}" +
+        (hsl ? HslKeySuffix : "");
+
+    internal static bool CanGradePreview(ImageBuffer source, int width, int height, bool reuseInput, MetalPreviewGrid? grid = null, bool hsl = false)
+    {
+        var mode = Mode;
+        if (!OperatingSystem.IsMacOS() || mode == GpuAccelerationMode.Off || _unavailable
+            || ExportExecution.UsesBoundedBuffers || !SupportedDimensions(source) || source.PixelCount > 100_000_000
+            || width >= (grid?.Width ?? source.Width) || height >= (grid?.Height ?? source.Height) || width <= 0 || height <= 0
+            || (mode == GpuAccelerationMode.Auto && source.PixelCount < 4_000_000)) return false;
+        if (!Monitor.TryEnter(Gate)) return false;
+        try
+        {
+            string? failure = PreviewPathFor(grid is not null, hsl) switch
+            {
+                PreviewPath.HslNegative => _negativeHslPreviewFailure,
+                PreviewPath.HslGrade => _hslPreviewFailure,
+                PreviewPath.Negative => _negativePreviewFailure,
+                _ => _previewFailure,
+            };
+            return failure is null && (mode != GpuAccelerationMode.Auto
+                || !Decisions.TryGetValue(PreviewKey(source, width, height, reuseInput, grid is not null, hsl), out var decision)
+                || decision.Profitable);
+        }
+        finally { Monitor.Exit(Gate); }
+    }
+
+    internal static bool TryNegativePreview(ImageBuffer source, bool[]? fill, int width, int height, MetalPreviewGrid grid,
+        float[] curves, MetalPreviewGrade grade, float[] tables, float[] negativeGrade, Func<float[]> cpu, out float[] result)
+    {
+        result = null!;
+        if (!CanGradePreview(source, width, height, reuseInput: true, grid, hsl: grade.HasHsl)) return false;
+        return TryRun(PreviewKey(source, width, height, reuseInput: true, negative: true, hsl: grade.HasHsl), source.PixelCount,
+            () => _session!.GradePreview(source, fill, width, height, true, curves, grade, tables, negativeGrade, grid),
+            cpu, out result, exact: true, previewPath: PreviewPathFor(negative: true, grade.HasHsl), warmPreviewInput: true);
+    }
+
+    internal static bool TryGradePreview(ImageBuffer source, bool[]? fill, int width, int height, bool reuseInput,
+        float[] curves, MetalPreviewGrade grade, Func<float[]> cpu, out float[] result)
+    {
+        result = null!;
+        if (!CanGradePreview(source, width, height, reuseInput, hsl: grade.HasHsl)) return false;
+        return TryRun(PreviewKey(source, width, height, reuseInput, negative: false, hsl: grade.HasHsl), source.PixelCount,
+            () => _session!.GradePreview(source, fill, width, height, reuseInput, curves, grade),
+            cpu, out result, exact: true, previewPath: PreviewPathFor(negative: false, grade.HasHsl), warmPreviewInput: reuseInput);
     }
 
     internal static bool TryResize(ImageBuffer source, int width, int height, Func<float[]> cpu, out float[] result)
@@ -117,9 +198,13 @@ public static class GpuAcceleration
 
     private static int Bucket(long size) => System.Numerics.BitOperations.Log2((ulong)Math.Max(1, size));
 
-    private static bool TryRun(string key, long pixels, Func<float[]> gpu, Func<float[]> cpu, out float[] result, long minimumPixels = 4_000_000, bool exact = false)
+    private static bool TryRun(string key, long pixels, Func<float[]> gpu, Func<float[]> cpu, out float[] result,
+        long minimumPixels = 4_000_000, bool exact = false, PreviewPath previewPath = PreviewPath.None, bool warmPreviewInput = false)
     {
         result = null!;
+        bool preview = previewPath != PreviewPath.None;
+        bool hslPreview = previewPath is PreviewPath.HslGrade or PreviewPath.HslNegative;
+        bool useEncodedTolerance = previewPath is PreviewPath.Negative or PreviewPath.HslGrade or PreviewPath.HslNegative;
         var mode = Mode;
         if (ExportExecution.UsesBoundedBuffers || mode == GpuAccelerationMode.Off || _unavailable
             || (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
@@ -133,34 +218,60 @@ public static class GpuAcceleration
             bool calibrated = Decisions.TryGetValue(key, out var decision);
             if (mode == GpuAccelerationMode.Auto && calibrated && !decision!.Profitable) return false;
             _session ??= new GpuComputeSession();
+            ReleasePreviewOnLane();
+            if (preview && _session.CheckHslPreview() is { } hslFailure && hslPreview)
+            {
+                Reject(hslFailure, previewPath);
+                return false;
+            }
             long start = Stopwatch.GetTimestamp();
             float[] accelerated = gpu();
             double gpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+
+            // A validated HSL kernel can extend a calibrated preview route. Its
+            // non-HSL CPU time is a conservative budget, since the CPU would also
+            // have to run HSL. Otherwise calibrate the entire render as usual.
+            if (!calibrated && hslPreview && Decisions.TryGetValue(key[..^HslKeySuffix.Length], out var baseline)
+                && gpuMs < baseline.CpuMs * 0.9)
+            {
+                Decisions[key] = new(key, baseline.CpuMs, gpuMs, true) { ColdCpuMs = baseline.ColdCpuMs, ColdGpuMs = gpuMs };
+                result = accelerated;
+                Interlocked.Increment(ref _gpuRuns);
+                return true;
+            }
             if (!calibrated)
             {
                 start = Stopwatch.GetTimestamp();
                 float[] reference = cpu();
                 double cpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if (exact ? !reference.AsSpan().SequenceEqual(accelerated) : !Equivalent(reference, accelerated))
+                if (!MatchesReference(reference, accelerated, exact, useEncodedTolerance))
                 {
-                    Disable("GPU output failed CPU parity check");
+                    Reject(useEncodedTolerance ? DescribePreviewMismatch(reference, accelerated)
+                        : "GPU output failed CPU parity check", previewPath);
                     result = reference;
                     return true;
                 }
-                // First dispatch/JIT costs are not representative of later exports.
-                // Warm both paths once, then time their complete steady-state work.
                 double coldGpuMs = gpuMs, coldCpuMs = cpuMs;
-                start = Stopwatch.GetTimestamp();
-                reference = cpu();
-                cpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                start = Stopwatch.GetTimestamp();
-                accelerated = gpu();
-                gpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                if (exact ? !reference.AsSpan().SequenceEqual(accelerated) : !Equivalent(reference, accelerated))
+                // An interactive request only needs one CPU reference. A second Metal dispatch
+                // measures resident use after the initial upload. Batch calibration warms both.
+                if (!preview)
                 {
-                    Disable("GPU output failed warmed CPU parity check");
-                    result = reference;
-                    return true;
+                    start = Stopwatch.GetTimestamp();
+                    reference = cpu();
+                    cpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                }
+                if (!preview || warmPreviewInput)
+                {
+                    start = Stopwatch.GetTimestamp();
+                    accelerated = gpu();
+                    gpuMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    if (!MatchesReference(reference, accelerated, exact, useEncodedTolerance))
+                    {
+                        Reject(useEncodedTolerance ? DescribePreviewMismatch(reference, accelerated)
+                            : "GPU output failed warmed CPU parity check", previewPath);
+                        result = reference;
+                        return true;
+                    }
                 }
                 bool profitable = gpuMs < cpuMs * 0.9;
                 Decisions[key] = new(key, cpuMs, gpuMs, profitable) { ColdCpuMs = coldCpuMs, ColdGpuMs = coldGpuMs };
@@ -199,10 +310,62 @@ public static class GpuAcceleration
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
             or InvalidOperationException)
         {
-            Disable(ex.Message);
+            Reject(ex.Message, previewPath);
             return false;
         }
-        finally { Monitor.Exit(Gate); }
+        finally
+        {
+            ReleasePreviewOnLane();
+            Monitor.Exit(Gate);
+        }
+    }
+
+    private static void Reject(string reason, PreviewPath path)
+    {
+        switch (path)
+        {
+            case PreviewPath.HslNegative: _negativeHslPreviewFailure = reason; break;
+            case PreviewPath.HslGrade: _hslPreviewFailure = reason; break;
+            case PreviewPath.Negative: _negativePreviewFailure = reason; break;
+            case PreviewPath.Grade: _previewFailure = reason; break;
+            default: Disable(reason); return;
+        }
+        _session?.ReleasePreview();
+    }
+
+    private static string DescribePreviewMismatch(float[] reference, float[] actual)
+    {
+        int different = 0;
+        float max = 0f;
+        for (int i = 0; i < reference.Length; i++)
+        {
+            if (reference[i].Equals(actual[i])) continue;
+            different++;
+            max = Math.Max(max, Math.Abs(reference[i] - actual[i]));
+        }
+        return $"GPU output failed CPU parity check ({different}/{reference.Length} samples, max {max * 65535:F3} levels)";
+    }
+
+    private static bool MatchesReference(float[] reference, float[] actual, bool exact, bool useEncodedTolerance)
+    {
+        if (!useEncodedTolerance) return exact ? reference.AsSpan().SequenceEqual(actual) : Equivalent(reference, actual);
+        return PreviewColorMatches(reference, actual);
+    }
+
+    internal static bool PreviewColorMatches(float[] reference, float[] actual)
+    {
+        if (reference.Length != actual.Length) return false;
+
+        // A few samples can round differently when the GPU evaluates the gamut and
+        // luma operations. Limit the encoded difference to the largest step of
+        // the shared 16-bit linear-to-sRGB table (the step nearest black).
+        float tolerance = Srgb.ForwardLut[1] - Srgb.ForwardLut[0] + 1e-7f;
+        for (int i = 0; i < reference.Length; i++)
+        {
+            if (reference[i].Equals(actual[i])) continue;
+            if (!(MathF.Abs(reference[i] - actual[i]) <= tolerance)) return false;
+        }
+        return true;
     }
 
     private static void Disable(string reason)
@@ -227,6 +390,16 @@ public static class GpuAcceleration
     }
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct MetalPreviewGrade(int Flags, float LumaR, float LumaG, float LumaB, float Saturation)
+{
+    public const int HslFlag = 1024;
+    public bool HasHsl => (Flags & HslFlag) != 0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct MetalPreviewGrid(int Width, int Height, int Origin, int StepX, int StepY);
+
 internal sealed class GpuResourceUnavailableException(string message) : Exception(message);
 
 /// <summary>Calls are serialized by the scheduler. SafeHandle owns the device and cached pipelines.</summary>
@@ -240,6 +413,108 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
     }
 
     protected override bool ReleaseHandle() { Native.or_gpu_destroy(handle); return true; }
+
+    private static readonly Lazy<float[]> PreviewTransfers = new(() => [.. Srgb.InverseLut, .. Srgb.ForwardLut]);
+    private static readonly float[] EmptyNegativeGrade = new float[13];
+    private WeakReference<float[]>? _previewPixels;
+    private bool[]? _previewMask;
+    private ulong _previewId;
+    private bool _hslChecked;
+    private string? _hslCheckFailure;
+
+    internal string? CheckHslPreview()
+    {
+        if (_hslChecked) return _hslCheckFailure;
+        // Use the preview's actual kernel and resize on a small color lattice.
+        // This verifies the added HSL stage once before the current photo is uploaded.
+        const int sw = 48, sh = 36, dw = 24, dh = 18;
+        float[] codes = [0f, .001f, .015f, .02499f, .0251f, .08f, .193f, .37f, .57f, .821f, .99f, 1f];
+        var source = new ImageBuffer(sw, sh);
+        int levels = codes.Length;
+        for (int i = 0; i < source.PixelCount; i++)
+        {
+            source.Data[3 * i] = codes[i / (levels * levels)];
+            source.Data[3 * i + 1] = codes[i / levels % levels];
+            source.Data[3 * i + 2] = codes[i % levels];
+        }
+
+        var parameters = new FrameParams();
+        foreach (HslBand band in Enum.GetValues<HslBand>())
+        {
+            double sign = ((int)band & 1) == 0 ? -1.0 : 1.0;
+            parameters.Hsl = parameters.Hsl.With(band, new(sign * .91, -sign * .75, sign * .83));
+        }
+        const int curveLength = Stage2CurveLut.Size * 4;
+        var tables = new float[curveLength + HslMixer.HueSampleCount * 3];
+        HslMixer.WritePreviewTable(parameters.Hsl, tables.AsSpan(curveLength));
+        var graded = new ImageBuffer(sw, sh, (float[])source.Data.Clone());
+        HslMixer.Apply(graded.Data, parameters);
+        Srgb.ApplyInverseInPlace(graded.Data);
+        float[] reference = Resample.ResizeOnCpu(graded, dw, dh);
+        Srgb.ApplyForwardInPlace(reference);
+
+        try
+        {
+            var grade = new MetalPreviewGrade(MetalPreviewGrade.HslFlag, 0f, 0f, 0f, 1f);
+            float[] actual = GradePreview(source, null, dw, dh, false, tables, grade);
+            if (!GpuAcceleration.PreviewColorMatches(reference, actual))
+                _hslCheckFailure = "HSL kernel failed CPU parity check";
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or InvalidOperationException)
+        {
+            _hslCheckFailure = ex.Message;
+        }
+        _hslChecked = true;
+        return _hslCheckFailure;
+    }
+
+    internal void ReleasePreview()
+    {
+        _previewPixels = null;
+        _previewMask = null;
+        if (!OperatingSystem.IsMacOS()) return;
+        try { Native.or_gpu_release_preview(this); }
+        catch (EntryPointNotFoundException) { } // Older compute library; its other operations remain available.
+    }
+
+    internal unsafe float[] GradePreview(ImageBuffer source, bool[]? fill, int width, int height, bool reuseInput,
+        float[] curves, MetalPreviewGrade grade, float[]? negativeTables = null, float[]? negativeGrade = null,
+        MetalPreviewGrid? grid = null)
+    {
+        var (xm, xw) = PackTaps(Resample.AxisTaps(grid?.Width ?? source.Width, width));
+        var (ym, yw) = PackTaps(Resample.AxisTaps(grid?.Height ?? source.Height, height));
+        var result = new float[checked(width * height * 3)];
+        if (!reuseInput || _previewPixels is null || !_previewPixels.TryGetTarget(out var pixels)
+            || !ReferenceEquals(pixels, source.Data) || !ReferenceEquals(fill, _previewMask))
+        {
+            _previewId++;
+            _previewPixels = reuseInput ? new(source.Data) : null;
+            _previewMask = reuseInput ? fill : null;
+        }
+
+        var error = new StringBuilder(4096);
+        fixed (bool* mask = fill)
+        {
+            int status;
+            if (grade.HasHsl)
+            {
+                var hslGrid = grid ?? new MetalPreviewGrid(source.Width, source.Height, 0, 1, source.Width);
+                status = Native.or_gpu_hsl_preview(this, source.Data, (IntPtr)mask, _previewId, source.Width, source.Height,
+                    result, width, height, xm, xw, xw.Length, ym, yw, yw.Length, PreviewTransfers.Value, curves,
+                    in grade, negativeTables, negativeTables?.Length ?? 0, negativeGrade ?? EmptyNegativeGrade, in hslGrid,
+                    error, error.Capacity);
+            }
+            else status = grid is { } negativeGrid
+                ? Native.or_gpu_negative_preview(this, source.Data, (IntPtr)mask, _previewId, source.Width, source.Height,
+                    result, width, height, xm, xw, xw.Length, ym, yw, yw.Length, PreviewTransfers.Value, curves,
+                    in grade, negativeTables!, negativeTables!.Length, negativeGrade!, in negativeGrid, error, error.Capacity)
+                : Native.or_gpu_grade_preview(this, source.Data, (IntPtr)mask, _previewId, source.Width, source.Height,
+                    result, width, height, xm, xw, xw.Length, ym, yw, yw.Length, PreviewTransfers.Value, curves,
+                    in grade, error, error.Capacity);
+            CheckStatus(status, error);
+        }
+        return result;
+    }
 
     internal float[] CubeLut(float[] source, float[] lut, int edge, float[] parameters)
     {
@@ -358,6 +633,25 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
     private static class Native
     {
         private const string Library = "OpenRevelare.Compute.Native";
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void or_gpu_release_preview(GpuComputeSession session);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int or_gpu_grade_preview(GpuComputeSession session, float[] input, IntPtr fill,
+            ulong sourceId, int sw, int sh, [Out] float[] output, int dw, int dh,
+            int[] xm, float[] xw, int xcount, int[] ym, float[] yw, int ycount, float[] transfers,
+            float[] curves, in MetalPreviewGrade grade, [Out] StringBuilder error, int size);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int or_gpu_negative_preview(GpuComputeSession session, float[] input, IntPtr fill,
+            ulong sourceId, int sw, int sh, [Out] float[] output, int dw, int dh,
+            int[] xm, float[] xw, int xcount, int[] ym, float[] yw, int ycount, float[] transfers,
+            float[] curves, in MetalPreviewGrade grade, float[] tables, int tableCount, float[] negativeGrade, in MetalPreviewGrid grid,
+            [Out] StringBuilder error, int size);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int or_gpu_hsl_preview(GpuComputeSession session, float[] input, IntPtr fill,
+            ulong sourceId, int sw, int sh, [Out] float[] output, int dw, int dh,
+            int[] xm, float[] xw, int xcount, int[] ym, float[] yw, int ycount, float[] transfers,
+            float[] curves, in MetalPreviewGrade grade, float[]? tables, int tableCount, float[] negativeGrade, in MetalPreviewGrid grid,
+            [Out] StringBuilder error, int size);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int or_gpu_resize_sharpen(GpuComputeSession session, float[] input, int sw, int sh,
             [Out] float[] output, int dw, int dh, int[] xm, float[] xw, int xcount, int[] ym, float[] yw, int ycount,

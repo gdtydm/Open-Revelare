@@ -24,7 +24,6 @@ public partial class MainViewModel
     private void BeginStructuralEdit()
     {
         CommitUndo();
-        _undoCts?.Cancel();
         _undo.Add(CaptureSnapshot());
         if (_undo.Count > UndoDepth) _undo.RemoveAt(0);
         _redo.Clear();
@@ -534,8 +533,12 @@ public partial class MainViewModel
     {
         get
         {
+            string verticalAxis = HistogramLinear
+                ? Loc.T("RGB 共用线性像素计数纵轴，右键可切换为对数刻度。")
+                : Loc.T("RGB 共用对数像素计数纵轴，右键可切换为线性刻度。");
             if (Histogram is not { IsExtended: true })
-                return Loc.T("已渲染正片的 RGB 直方图，横轴为输出空间的编码值 0–1；刻度在图下的直尺上。");
+                return Loc.T("已渲染正片的 RGB 直方图，横轴为输出空间的编码值 0–1；刻度在图下的直尺上。")
+                    + "\n" + verticalAxis;
 
             string zones = Loc.T("左侧 3/4：SDR 区，按 sRGB 编码值 0–1，与 SDR 渲染的直方图同形；直尺上的「1」即 SDR 白（diffuse white）。")
                 + "\n" + Loc.F($"右侧 1/4：白点以上 +{Histogram.ExtendedStops:0} 档（对数刻度，与 Lightroom 同为固定 4 档），直尺每格 1 档。");
@@ -543,7 +546,7 @@ public partial class MainViewModel
             string clip = headroom > 1d && double.IsFinite(headroom)
                 ? "\n" + Loc.F($"红色虚线与直尺红刻度：这块屏能显示到 +{Math.Log2(headroom):0.0} 档（余量 {headroom:0.0}×）；其右的红区在预览里被压进红线以内（高光软校样），导出保留原值。")
                 : "\n" + Loc.T("当前显示器不在 HDR 模式，或读不到面板峰值：直尺上没有红色刻度。");
-            return zones + clip;
+            return verticalAxis + "\n" + zones + clip;
         }
     }
 
@@ -1564,20 +1567,37 @@ public partial class MainViewModel
         ColorPipelineVersion pipelineVersion,
         TiffInputAssumption tiffInputAssumption)
     {
-        SetSlideCameraWhiteBalance(ep, sourcePath);
         using var decodeTrace = RenderTrace.Scope("export.decode");
-        SourceStamp stamp = SourceStamp.Capture(sourcePath);
-        if (box is { } bx)
+        var source = DecodePhotoSource(SourceStamp.Capture(sourcePath), box, pipelineVersion, tiffInputAssumption);
+        return (source.Working, PhotoParameters(source, ep));
+    }
+
+    private sealed record PhotoSource(SourceStamp Stamp, (double X, double Y, double W, double H)? Box,
+        ColorPipelineVersion Pipeline, TiffInputAssumption Assumption, WorkingFrame Working,
+        (double X, double Y, double W, double H)? Bounds, (int W, int H) FileSize);
+
+    private PhotoSource DecodePhotoSource(SourceStamp stamp, (double X, double Y, double W, double H)? box,
+        ColorPipelineVersion pipeline, TiffInputAssumption assumption)
+    {
+        stamp.RequireCurrent();
+        if (box is { } region)
         {
             var (window, width, height, bounds) = ImageIo.LoadWorkingRegionFull(
-                sourcePath, bx, pipelineVersion, ColorManagement, tiffInputAssumption);
+                stamp.Path, region, pipeline, ColorManagement, assumption);
             stamp.RequireCurrent();
-            return (DecodedSources.Track(window, stamp), ForBox(ep, bounds, (width, height)));
+            return new(stamp, box, pipeline, assumption, DecodedSources.Track(window, stamp), bounds, (width, height));
         }
 
-        WorkingFrame full = ImageIo.LoadWorking(sourcePath, pipelineVersion, ColorManagement, tiffInputAssumption);
+        WorkingFrame working = ImageIo.LoadWorking(stamp.Path, pipeline, ColorManagement, assumption);
         stamp.RequireCurrent();
-        return (DecodedSources.Track(full, stamp), ep);
+        return new(stamp, null, pipeline, assumption, DecodedSources.Track(working, stamp), null,
+            (working.Pixels.Width, working.Pixels.Height));
+    }
+
+    private static FrameParams PhotoParameters(PhotoSource source, FrameParams parameters)
+    {
+        SetSlideCameraWhiteBalance(parameters, source.Stamp.Path);
+        return source.Bounds is { } bounds ? ForBox(parameters, bounds, source.FileSize) : parameters;
     }
 
     private JpegIO.JpegFit? ExportPhoto(string sourcePath,
@@ -1594,20 +1614,7 @@ public partial class MainViewModel
                 if (lutSource is { IsCurrent: false })
                     throw new IOException(Loc.T("任务的 LUT 参考已更改，请重新创建批量导出任务。"));
                 bool raw = RawDecode.IsRawExtension(sourcePath);
-                long decodePixels;
-                if (raw)
-                {
-                    decodePixels = RawDecode.EstimateDecodePixels(sourcePath);
-                }
-                else
-                {
-                    var (width, height) = RasterInput.ReadSize(sourcePath);
-                    // Include rounding at both edges of a TIFF window.
-                    decodePixels = !RasterInput.IsPhoto(sourcePath) && box is { } region
-                        ? (long)Math.Min(width, Math.Ceiling(width * region.W) + 1)
-                            * (long)Math.Min(height, Math.Ceiling(height * region.H) + 1)
-                        : (long)width * height;
-                }
+                long decodePixels = EstimatePhotoDecodePixels(sourcePath, box, raw);
                 source.RequireCurrent();
                 RequireExportMemory(decodePixels * (raw ? 40 : 24), ct);
                 bool sequential = Settings.Current.SequentialPhotoExport;
@@ -1629,6 +1636,18 @@ public partial class MainViewModel
         {
             throw new InsufficientMemoryException(ExportMemoryMessage(), ex);
         }
+    }
+
+    private static long EstimatePhotoDecodePixels(string sourcePath,
+        (double X, double Y, double W, double H)? box, bool raw)
+    {
+        if (raw) return RawDecode.EstimateDecodePixels(sourcePath);
+        var (width, height) = RasterInput.ReadSize(sourcePath);
+        // Include rounding at both edges of a TIFF window.
+        return !RasterInput.IsPhoto(sourcePath) && box is { } region
+            ? (long)Math.Min(width, Math.Ceiling(width * region.W) + 1)
+                * (long)Math.Min(height, Math.Ceiling(height * region.H) + 1)
+            : (long)width * height;
     }
 
     // Large GPU dispatches may have several concurrent image-sized buffers, especially

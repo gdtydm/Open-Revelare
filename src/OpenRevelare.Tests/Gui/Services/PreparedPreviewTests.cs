@@ -53,7 +53,9 @@ public sealed class PreparedPreviewTests
             }
             Assert.NotNull(hit);
             using var cmm = new LittleCmsEngine();
-            var fresh = Pipeline.Render(entry.Working, p, key.Pipeline, cmm);
+            var assumption = (TiffInputAssumption)typeof(MainViewModel).GetField("_tiffInputAssumption", flags)!.GetValue(vm)!;
+            var source = ImageIo.LoadWorking(paths[1], key.Pipeline, cmm, assumption);
+            var fresh = Pipeline.Render(source, p, key.Pipeline, cmm);
             Assert.Equal(fresh.Pixels.Data, hit.Rendered.Pixels.Data);
             Assert.Equal(CanonicalPreviewConverter.Convert(fresh, cmm, 1).LinearExtendedSrgbRgba.ToArray(),
                 hit.Scene.LinearExtendedSrgbRgba.ToArray());

@@ -666,7 +666,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _negativeCameraTransforms.Clear();
         CancelPreviewWarmup();
         _preparedPreviews.Clear();
-        _filmPreviews.Clear();
+        ClearPhotoPreviewBuffers();
         // Keep cache invalidation and tile insertion under one gate: a decode from the previous
         // roll must never repopulate either cache after a switch.
         lock (_tiles)
@@ -682,7 +682,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _previews.TrimToProtected();
         _tiles.TrimResident();
         _preparedPreviews.Clear();
-        _filmPreviews.Clear();
+        ClearPhotoPreviewBuffers();
         RawDecode.ClearSourceCache();
     }
 
@@ -735,11 +735,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private readonly Queue<(Bitmap Bmp, long Stamp)> _retired = new();
 
     /// <summary>Hand a no-longer-displayed bitmap to the delayed-disposal queue, and drain whatever
-    /// has since aged out. Null-safe; never retires the negative-view stash, which
-    /// <see cref="ShowPositiveView"/> still owns.</summary>
+    /// has since aged out.</summary>
     private void Retire(Bitmap? displaced)
     {
-        if (displaced is not null && !ReferenceEquals(displaced, _savedPositive))
+        if (displaced is not null)
             _retired.Enqueue((displaced, Environment.TickCount64));
         long now = Environment.TickCount64;
         while (_retired.Count > 0
@@ -766,6 +765,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Replace a film-strip thumbnail, retiring the one it displaces.</summary>
     private void SetThumbnail(RollFrame f, Bitmap? bmp)
     {
+        if (ReferenceEquals(_publishedThumbnailKey?.Frame, f)) _publishedThumbnailKey = null;
         Bitmap? old = f.Thumbnail;
         f.Thumbnail = bmp;
         Retire(old);
@@ -834,12 +834,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(CanAutoCrop), nameof(CanAutoCropCurrent), nameof(CanAutoCropBatch))]
     [NotifyPropertyChangedFor(nameof(CanResetCropToSplitCell))]
     [NotifyPropertyChangedFor(nameof(CanSyncReferenceCrop))]
+    [NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
     private bool _isBusy;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditLensCorrection))]
     [NotifyPropertyChangedFor(nameof(CanAutoCrop), nameof(CanAutoCropCurrent), nameof(CanAutoCropBatch))]
     [NotifyPropertyChangedFor(nameof(CanResetCropToSplitCell), nameof(ShowAutoCropSplitHint))]
     [NotifyPropertyChangedFor(nameof(CanSyncReferenceCrop))]
+    [NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
     private bool _hasImage;
     [ObservableProperty] private string _fileName = "";
     [ObservableProperty] private HistogramData? _histogram;   // RGB histogram of the rendered positive
@@ -853,6 +855,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(HasSplitCell), nameof(CanResetCropToSplitCell))]
     [NotifyPropertyChangedFor(nameof(IsCurrentFrameSplit), nameof(CanAutoCropCurrent))]
     [NotifyPropertyChangedFor(nameof(ShowAutoCropSplitHint), nameof(AutoCropSplitHintText))]
+    [NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
     private RollFrame? _currentFrame;
     private RollFrame? _prevFrame;
     private int _switchToken;
@@ -876,6 +879,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     partial void OnCurrentFrameChanged(RollFrame? value)
     {
+        CancelHslSample();
         _lensCorrectionGeneration++;
         LensCorrectionStatusText = "";
         NotifyRollBroadcastHints();
@@ -915,12 +919,13 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     private RollSnapshot? _committed;
     private int _editVersion, _committedVersion;
     private bool _restoring;
-    private CancellationTokenSource? _undoCts;
+    private readonly DispatcherTimer _undoTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private const int UndoDepth = 80;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUndoActiveEdit))] private bool _canUndo;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanRedoActiveEdit))] private bool _canRedo;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUndoActiveEdit), nameof(CanRedoActiveEdit))]
+    [NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
     private (bool CanUndo, bool CanRedo)? _dustHistory;
 
     public bool CanUndoActiveEdit => DustHistory?.CanUndo ?? CanUndo;
@@ -940,32 +945,32 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Establish the current state as the undo baseline (no history entry).</summary>
     private void SetUndoBaseline()
     {
-        _undoCts?.Cancel();
+        _undoTimer.Stop();
         _committed = CaptureSnapshot();
         _committedVersion = _editVersion;
     }
 
     private void MarkEdit() { _editVersion++; ScheduleUndoCommit(); MarkRollDirty(); }
 
-    private async void ScheduleUndoCommit()
+    private void ScheduleUndoCommit()
     {
-        _undoCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _undoCts = cts;
-        try { await Task.Delay(500, cts.Token); } catch (OperationCanceledException) { return; }
-        CommitUndo();
+        _undoTimer.Stop();
+        if (!_disposed && !_interacting && _editVersion != _committedVersion) _undoTimer.Start();
     }
 
     /// <summary>Deposit the previous committed state as one undo step (if the roll changed).</summary>
     private void CommitUndo(RollFrame? liveOwner = null)
     {
-        if (_restoring) return;
+        _undoTimer.Stop();
+        if (_disposed || _restoring) return;
         if (_committed is null) { SetUndoBaseline(); return; }
         if (_editVersion == _committedVersion) return;
-        _undo.Add(_committed);
+        RollSnapshot previous = _committed;
+        _undo.Add(previous);
         if (_undo.Count > UndoDepth) _undo.RemoveAt(0);
         _redo.Clear();
         _committed = CaptureSnapshot(liveOwner);
+        RecordFrameHistory(previous, _committed);
         _committedVersion = _editVersion;
         UpdateUndoState();
     }
@@ -976,20 +981,25 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     {
         CommitUndo();
         if (_undo.Count == 0) { StatusText = Loc.T("没有可撤销的操作"); return; }
-        _redo.Add(CaptureSnapshot());
+        RollSnapshot previous = CaptureSnapshot();
+        _redo.Add(previous);
         RollSnapshot snap = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         RestoreSnapshot(snap);
+        RecordFrameHistory(previous, snap);
         StatusText = Loc.F($"已撤销（剩余 {_undo.Count} 步）");
     }
 
     public void Redo()
     {
+        CommitUndo();
         if (_redo.Count == 0) { StatusText = Loc.T("没有可重做的操作"); return; }
-        _undo.Add(CaptureSnapshot());
+        RollSnapshot previous = CaptureSnapshot();
+        _undo.Add(previous);
         RollSnapshot snap = _redo[^1];
         _redo.RemoveAt(_redo.Count - 1);
         RestoreSnapshot(snap);
+        RecordFrameHistory(previous, snap);
         StatusText = Loc.F($"已重做（剩余 {_redo.Count} 步）");
     }
 
@@ -2039,8 +2049,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             AdoptPreview(frame, entry, pre, key);
             if (_cropEditing) OnPropertyChanged(nameof(CurrentCrop));
             ProtectNearbyPreviews(frame);
-            _renderCts?.Cancel();            // a drag's downsample belongs to the old buffer
-            _dragSmall = null;
+            _renderCts?.Cancel();
             OnPropertyChanged(nameof(CropFrameSize));
             ScheduleRender(markEdit);
         }
@@ -2194,8 +2203,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     }
 
     // ── Sampling state ──────────────────────────────────────────────────────────
-    private Bitmap? _savedPositive;                   // positive stashed while showing negative
-    private PresentationScene? _savedPositiveScene;
 
     /// <summary>
     /// True while the preview is showing the UN-INVERTED negative (film-base sampling).
@@ -2473,6 +2480,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         Highlights = Highlights,
         Shadows = Shadows,
         Saturation = Saturation,
+        Hsl = _hsl,
         CurvePointsM = _curveM,
         CurvePointsR = _curveR,
         CurvePointsG = _curveG,
@@ -2516,9 +2524,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             // zooming in here asks for another one immediately.
             _showingNegative = true;
             ClearSharpPatch();
-            _savedPositive = PreviewImage;
-            _savedPositiveScene = PreviewScene;
-            _savedPositiveRenderedFrame = _previewRenderedFrame;
+            _publishedPreviewKey = null;
             PublishCompletePreview(preview, refreshSprocketMask: true);
         });
     });
@@ -2529,7 +2535,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Split out from <see cref="ShowNegativeView"/> because the view is not static: turning the
     /// frame while it is up has to move the negative with it, and that arrives through
     /// <see cref="ScheduleRender"/> rather than through arming the tool again. Only the drawing is
-    /// shared — the flag, the saved positive and the patch are entry-time concerns.
+    /// shared — the flag and the patch are entry-time concerns.
     /// </summary>
     private void RefreshNegativeView() => RunSynchronousRender(() =>
     {
@@ -2698,57 +2704,21 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     public void ShowPositiveView()
     {
-        PreparedPreview? saved = null;
-        if (_savedPositive is { } fallback &&
-            _savedPositiveScene is { } scene &&
-            _savedPositiveRenderedFrame is { } rendered)
-        {
-            // Histogram and clipping belong to the pixels being restored, never to the
-            // negative viewer that happens to be on screen at this instant.
-            saved = PreparePreview(rendered, ShowClipping, scene, fallback);
-        }
-
-        UpdatePresentation(() =>
-        {
-            _showingNegative = false;
-            // The patch up now belongs to the negative view being left.
-            ClearSharpPatch();
-            if (saved is not null)
-                PublishCompletePreview(saved, refreshSprocketMask: true);
-            _savedPositive = null;
-            _savedPositiveScene = null;
-            _savedPositiveRenderedFrame = null;
-        });
-        ScheduleRender();
+        _showingNegative = false;
+        RenderNow();
     }
 
     // ── Before/after compare: show the positive WITHOUT Stage-2 (scene) edits ─────
-    public void ShowBeforeEdits() => RunSynchronousRender(() =>
+    public void ShowBeforeEdits()
     {
-        CancelPreviewWarmup();
-        _renderCts?.Cancel();
-        if (!EnsureCurrentPreviewSource()) return;
-        if (_previewWorking is null) return;
-        FrameParams p = BuildParams();
-        RollFrame.ResetScene(p);   // strip every Stage-2 adjustment
-        RenderedFrame rendered = Pipeline.Render(
-            _previewWorking,
-            ForPreview(p),
-            _colorPipelineVersion,
-            ColorManagement);
-        PreparedPreview preview = PreparePreview(rendered, ShowClipping);
-        UpdatePresentation(() =>
-        {
-            _showingBeforeEdits = true;
-            ClearSharpPatch();   // patch was rendered WITH the Stage-2 edits this view strips
-            PublishCompletePreview(preview, refreshSprocketMask: true);
-        });
-    });
+        _showingBeforeEdits = true;
+        RenderNow();
+    }
 
     public void ShowAfterEdits()
     {
         _showingBeforeEdits = false;
-        ScheduleRender();   // re-render the fully edited positive
+        RenderNow();
     }
 
     // ══ Stage-1 sampling (reads the linear negative) ═══════════════════════════
@@ -5210,6 +5180,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             Black = 0; White = 0; Contrast = 0; Highlights = 0; Shadows = 0; Saturation = 0;
             _curveM = new(); _curveR = new(); _curveG = new(); _curveB = new();
             _curvePreserveHue = true; _curveHasEndpoints = false;
+            LoadHsl(default);
         }
         finally { _suppressRender = suppressed; }
         MarkEdit(); CommitUndo();
@@ -5241,13 +5212,15 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     internal MainViewModel(Func<long?>? previewAvailableBytes)
     {
+        HslGroups = CreateHslGroups();
         _previewAvailableBytes = previewAvailableBytes ?? (() =>
             SystemMemory.TryGetAvailableBytes(out long free) ? free : null);
         _previews = new PreviewCache(_previewAvailableBytes);
         long tileBudget = Math.Clamp(SystemMemory.TotalBytes() / 256, 16L << 20, 64L << 20);
         _tiles = new RollTileCache(tileBudget, _previewAvailableBytes);
         _preparedPreviews = new PreparedPreviewCache(availableBytes: _previewAvailableBytes);
-        _filmPreviews = new FilmPreviewCache(_previewAvailableBytes);
+        _filmPreviews = new FilmPreviewCache(_previewAvailableBytes, PhotoPreviewCacheBytes, countLimit: 1,
+            editByteLimit: PhotoNegativeCacheBytes);
         _cachePressure = new CachePressureCoordinator(
             clearAll: ClearPreviewCacheLayers,
             trimForPressure: TrimPreviewCachesForExport,
@@ -5272,6 +5245,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         Sync.PropertyChanged += (_, _) => NotifyRollBroadcastHints();
         _presentationRevisions.Published += revision => PresentationRevision = revision;
         _autoSave = new RollAutoSave(AutoSaveAsync);
+        _undoTimer.Tick += (_, _) => CommitUndo();
         _projectSession.StateChanged += OnProjectSaveStateChanged;
         // The library edits roll info straight from a card. When that card IS the open roll, it
         // has to go through these live notes — the editor owns the project file meanwhile.
@@ -5289,6 +5263,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        CancelHslSample();
         if (_disposed) return;
         _disposed = true;
         DisposeScopeSubscriptions();
@@ -5296,11 +5271,12 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _frameAutoBatch?.Cancel();
         CancelPreviewWarmup();
         _preparedPreviews.Clear();
-        _filmPreviews.Clear();
+        ClearPhotoPreviewBuffers();
         RenderTrace.SaveSummary();
         _renderCts?.Cancel();
         _thumbCts?.Cancel();
         _warmCts?.Cancel();
+        _undoTimer.Stop();
         _tiles.Dispose();
         _autoSave.Discard();
         Loc.Changed -= RetranslateText;
@@ -5369,7 +5345,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Set to true up front rather than switched after the window appears, so there is no flash
     /// of the empty editor on the way in.
     /// </summary>
-    [ObservableProperty] private bool _isLibraryMode = true;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
+    private bool _isLibraryMode = true;
 
     /// <summary>Show the roll wall. Flushes first: the wall is drawn from the catalog and the
     /// covers on disk, so a pending edit has to have landed before it is read back.</summary>
@@ -5453,6 +5430,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// </summary>
     private Project.Data BuildProjectData()
     {
+        if (!_interacting) CommitUndo();
         CommitLiveParams(CurrentFrame);
         var data = new Project.Data
         {
@@ -5490,6 +5468,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             {
                 SourcePath = f.Path, IsVirtual = f.IsVirtual, Params = f.Params.Clone(),
                 SourceFingerprint = f.SourceFingerprint,
+                EditVersions = f.EditVersions.ToArray(),
             });
         return data;
     }

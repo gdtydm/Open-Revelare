@@ -31,14 +31,24 @@ internal static class Program
         AppBuilder.Configure<App>().UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .SetupWithoutStarting();
+        if (args.Contains("--interactive-histogram"))
+        {
+            InteractiveHistogramPreview.Run();
+            return;
+        }
+        if (args.Contains("--preferences"))
+        {
+            VerifyPreferencesExit();
+            return;
+        }
         if (args.Contains("--batch-results"))
         {
             BatchResultPreview.Run(output);
             return;
         }
-        if (args.Contains("--workspace"))
+        if (args.Contains("--workspace") || args.Contains("--frame-versions"))
         {
-            WorkspacePreview.Run(output);
+            WorkspacePreview.Run(output, frameVersionsOnly: args.Contains("--frame-versions"));
             return;
         }
         Loc.Apply("zh");
@@ -152,6 +162,9 @@ internal static class Program
     private static void VerifyPreferencesExit()
     {
         Settings.Current.Theme = "light"; Settings.Current.Language = "zh";
+        if (Settings.Current.FrameHistorySteps != 50) throw new Exception("The default photo history limit is not 50");
+        NumericUpDown HistorySteps(PreferencesDialog dialog) =>
+            dialog.GetLogicalDescendants().OfType<NumericUpDown>().Single();
         foreach (string exit in new[] { "close", "escape", "cancel" })
         {
             App.ApplyTheme(); Loc.Apply();
@@ -160,16 +173,19 @@ internal static class Program
             ComboBox Field(string name) => (ComboBox)typeof(PreferencesDialog).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(dialog)!;
             Field("_backend").SelectedIndex = 1;
             Field("_theme").SelectedIndex = 0;
+            HistorySteps(dialog).Value = 75;
             Field("_language").SelectedIndex = 2;
             Dispatcher.UIThread.RunJobs();
-            if (Field("_backend").SelectedIndex != 1) throw new Exception("Language rebuild lost draft preferences");
+            if (Field("_backend").SelectedIndex != 1 || HistorySteps(dialog).Value != 75)
+                throw new Exception("Language rebuild lost draft preferences");
             if (exit == "escape") dialog.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
             else if (exit == "cancel")
                 dialog.GetLogicalDescendants().OfType<Button>().Single(b => b.IsCancel)
                     .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             else dialog.Close();
             Dispatcher.UIThread.RunJobs();
-            if (App.Current!.RequestedThemeVariant != ThemeVariant.Light || Loc.Current != "zh")
+            if (App.Current!.RequestedThemeVariant != ThemeVariant.Light || Loc.Current != "zh"
+                || Settings.Current.FrameHistorySteps != 50)
                 throw new Exception($"Preferences preview not rolled back on {exit}");
             Console.WriteLine($"preferences-{exit}: theme/language rollback and language-rebuild draft retention passed");
         }
@@ -178,12 +194,18 @@ internal static class Program
         ComboBox SaveField(string name) => (ComboBox)typeof(PreferencesDialog).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(saveDialog)!;
         SaveField("_theme").SelectedIndex = 0;
         SaveField("_language").SelectedIndex = 2;
+        HistorySteps(saveDialog).Value = 75;
         saveDialog.GetLogicalDescendants().OfType<Button>().Single(b => b.IsDefault)
             .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         if (Settings.Current.Theme != "dark" || Settings.Current.Language != "en"
             || App.Current!.RequestedThemeVariant != ThemeVariant.Dark || Loc.Current != "en")
             throw new Exception("Saving preferences rolled back its committed preview");
+        var reopened = new PreferencesDialog();
+        var saved = System.Text.Json.JsonSerializer.Deserialize<Settings.Model>(
+            File.ReadAllText(Path.Combine(Settings.ConfigDir, "settings.json")));
+        if (saved?.FrameHistorySteps != 75 || HistorySteps(reopened).Value != 75)
+            throw new Exception("Saving preferences did not retain the photo history limit");
         Console.WriteLine("preferences-save: committed theme/language retained after close");
     }
 }

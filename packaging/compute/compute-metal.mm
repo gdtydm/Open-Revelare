@@ -11,10 +11,16 @@ std::runtime_error failure(NSError* error) {
 struct Session {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLComputePipelineState> resize, horizontal, vertical, film;
-    std::array<id<MTLBuffer>,8> buffers{};
+    id<MTLComputePipelineState> resize, horizontal, vertical, film, preview;
+    std::array<id<MTLBuffer>,std::tuple_size_v<BufferPlan>> buffers{};
+    uint64_t preview_source = 0;
+    bool preview_transfers = false;
 
-    void clear_buffers() { buffers = {}; }
+    void clear_buffers() { buffers = {}; preview_source = 0; preview_transfers = false; }
+    void release_preview() {
+        if (preview_source == 0) return;
+        clear_buffers();
+    }
     void prepare(const BufferPlan& required) {
         // Leave half of Metal's recommended working set to presentation/other work.
         size_t budget = size_t(device.recommendedMaxWorkingSetSize / 2);
@@ -49,9 +55,12 @@ struct Session {
         horizontal = compile(@"sharpen_horizontal");
         vertical = compile(@"sharpen_vertical");
         film = compile(@"film_lut");
+        preview = compile(@"preview_horizontal");
     }
     void buffer(int slot, size_t count, const void* source = nullptr) {
         size_t bytes = count * sizeof(float);
+        if (slot == 0 && source) preview_source = 0;
+        if (slot == 7 && source) preview_transfers = false;
         if (bytes == 0 || bytes > device.maxBufferLength)
             throw std::runtime_error("Compute buffer size exceeds Metal limits");
         if (!buffers[slot] || buffers[slot].length < bytes) {
@@ -61,10 +70,11 @@ struct Session {
             buffers[slot] = [device newBufferWithLength:bytes options:storage];
             if (!buffers[slot]) throw std::bad_alloc();
         }
-        if (source) {
-            std::memcpy(buffers[slot].contents,source,bytes);
-            if (!device.hasUnifiedMemory) [buffers[slot] didModifyRange:NSMakeRange(0,bytes)];
-        }
+        if (source) upload(slot, source, bytes);
+    }
+    void upload(int slot, const void* source, size_t bytes) {
+        std::memcpy(buffers[slot].contents,source,bytes);
+        if (!device.hasUnifiedMemory) [buffers[slot] didModifyRange:NSMakeRange(0,bytes)];
     }
     void encode(id<MTLCommandBuffer> command, id<MTLComputePipelineState> pipeline,
         Params p, int src, int aux, int weights, int meta, int dst) {
@@ -83,7 +93,7 @@ struct Session {
             threadsPerThreadgroup:MTLSizeMake(16,16,1)];
         [encoder endEncoding];
     }
-    void read(id<MTLCommandBuffer> command, float* output, size_t count, int slot = 2) {
+    void read(id<MTLCommandBuffer> command, float* output, size_t count, int slot = 2, bool keep_preview = false) {
         if (!command) throw std::runtime_error("Cannot create Metal command buffer");
         if (!device.hasUnifiedMemory) {
             id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
@@ -97,7 +107,7 @@ struct Session {
         std::memcpy(output,buffers[slot].contents,count*sizeof(float));
         size_t retained = 0;
         for (auto b : buffers) if (b) retained += b.length;
-        if (retained > 128 * 1024 * 1024) buffers = {};
+        if (!keep_preview && retained > 128 * 1024 * 1024) clear_buffers();
     }
 };
 }
@@ -206,4 +216,99 @@ OR_GPU int or_gpu_resize_sharpen(void* session, const float* input, int sw, int 
         catch (const std::bad_alloc& e) { static_cast<Session*>(session)->clear_buffers(); set_error(error,error_size,e.what()); return 2; }
         catch (const std::exception& e) { set_error(error,error_size,e.what()); return 1; }
     }
+}
+
+OR_GPU void or_gpu_release_preview(void* session) {
+    @autoreleasepool { static_cast<Session*>(session)->release_preview(); }
+}
+
+static int grade_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
+    int sw, int sh, float* output, int dw, int dh,
+    const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
+    const float* transfers, const float* curves, size_t curve_count, const PreviewGrade* grade,
+    const float* negative, size_t negative_count, const float* negative_grade, const PreviewGrid& grid,
+    char* error, int error_size) {
+    @autoreleasepool {
+        auto& s = *static_cast<Session*>(session);
+        try {
+            size_t pixels = size_t(sw)*sh;
+            size_t mask_count = fill ? (pixels+3)/4 : 1;
+            constexpr size_t transfer_count = 2*65536;
+            auto plan = resize_plan(sw,sh,dw,dh,xcount,ycount,false);
+            plan[1] = size_t(dw)*grid.height*12;
+            plan[7] = transfer_count*4; plan[8] = mask_count*4; plan[9] = curve_count*4;
+            plan[10] = negative_count*4;
+            s.prepare(plan);
+            if (s.preview_source != source_id) {
+                s.buffer(0,pixels*3,input);
+                s.buffer(8,mask_count);
+                if (fill) s.upload(8,fill,pixels);
+                s.preview_source = source_id;
+            }
+            if (!s.preview_transfers) {
+                s.buffer(7,transfer_count,transfers);
+                s.preview_transfers = true;
+            }
+            s.buffer(1,size_t(dw)*grid.height*3); s.buffer(2,size_t(dw)*dh*3);
+            s.buffer(3,xcount,xw); s.buffer(4,size_t(dw)*3,xm);
+            s.buffer(5,ycount,yw); s.buffer(6,size_t(dh)*3,ym);
+            s.buffer(9,curve_count,curves);
+            if (negative_count) s.buffer(10,negative_count,negative);
+            id<MTLCommandBuffer> command = [s.queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+            if (!encoder) throw std::runtime_error("Cannot create Metal preview encoder");
+            Params p{grid.width,grid.height,dw,grid.height,0,0,0,0,0};
+            [encoder setComputePipelineState:s.preview];
+            [encoder setBuffer:s.buffers[0] offset:0 atIndex:0];
+            [encoder setBuffer:s.buffers[7] offset:0 atIndex:1];
+            [encoder setBuffer:s.buffers[3] offset:0 atIndex:2];
+            [encoder setBuffer:s.buffers[4] offset:0 atIndex:3];
+            [encoder setBuffer:s.buffers[1] offset:0 atIndex:4];
+            [encoder setBytes:&p length:sizeof(p) atIndex:5];
+            [encoder setBuffer:s.buffers[9] offset:0 atIndex:6];
+            [encoder setBuffer:s.buffers[8] offset:0 atIndex:7];
+            [encoder setBytes:grade length:sizeof(*grade) atIndex:8];
+            [encoder setBuffer:s.buffers[negative_count ? 10 : 7] offset:0 atIndex:9];
+            [encoder setBytes:negative_grade length:13*sizeof(float) atIndex:10];
+            [encoder setBytes:&grid length:sizeof(grid) atIndex:11];
+            [encoder dispatchThreadgroups:MTLSizeMake((dw+15)/16,(grid.height+15)/16,1)
+                threadsPerThreadgroup:MTLSizeMake(16,16,1)];
+            [encoder endEncoding];
+            p.sw = dw; p.dh = dh; p.vertical = 1; p.reserved[0] = 1;
+            s.encode(command,s.resize,p,1,7,5,6,2);
+            s.read(command,output,size_t(dw)*dh*3,2,true);
+            return 0;
+        } catch (const resource_unavailable& e) { s.clear_buffers(); set_error(error,error_size,e.what()); return 2; }
+        catch (const std::bad_alloc& e) { s.clear_buffers(); set_error(error,error_size,e.what()); return 2; }
+        catch (const std::exception& e) { s.clear_buffers(); set_error(error,error_size,e.what()); return 1; }
+    }
+}
+
+OR_GPU int or_gpu_grade_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
+    int sw, int sh, float* output, int dw, int dh,
+    const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
+    const float* transfers, const float* curves, const PreviewGrade* grade, char* error, int error_size) {
+    const float negative_grade[13]{};
+    return grade_preview(session,input,fill,source_id,sw,sh,output,dw,dh,xm,xw,xcount,ym,yw,ycount,
+        transfers,curves,4*256,grade,nullptr,0,negative_grade,{sw,sh,0,1,sw},error,error_size);
+}
+
+OR_GPU int or_gpu_negative_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
+    int sw, int sh, float* output, int dw, int dh,
+    const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
+    const float* transfers, const float* curves, const PreviewGrade* grade,
+    const float* negative, int negative_count, const float* negative_grade, const PreviewGrid* grid,
+    char* error, int error_size) {
+    return grade_preview(session,input,fill,source_id,sw,sh,output,dw,dh,xm,xw,xcount,ym,yw,ycount,
+        transfers,curves,4*256,grade,negative,size_t(negative_count),negative_grade,*grid,error,error_size);
+}
+
+OR_GPU int or_gpu_hsl_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
+    int sw, int sh, float* output, int dw, int dh,
+    const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
+    const float* transfers, const float* curves, const PreviewGrade* grade,
+    const float* negative, int negative_count, const float* negative_grade, const PreviewGrid* grid,
+    char* error, int error_size) {
+    return grade_preview(session,input,fill,source_id,sw,sh,output,dw,dh,xm,xw,xcount,ym,yw,ycount,
+        transfers,curves,4*256+3*361,grade,negative,size_t(negative_count),negative_grade,*grid,error,error_size);
 }

@@ -64,6 +64,7 @@
          arcs radiating from it. -->
     <StreamGeometry x:Key="IcoBroadcast">M4.2 8A1 1 0 1 0 6.2 8A1 1 0 1 0 4.2 8M8.3 5A4.2 4.2 0 0 1 8.3 11M11 2.4A7.9 7.9 0 0 1 11 13.6</StreamGeometry>
     <StreamGeometry x:Key="IcoLayers">M8 2L14 5.5L8 9L2 5.5ZM2 9.5L8 13L14 9.5</StreamGeometry>
+    <StreamGeometry x:Key="IcoHistory">M2 7A6 6 0 1 1 3 12M2 3.5V7H5.5M8 4.5V8L10.5 9.5</StreamGeometry>
     <StreamGeometry x:Key="IcoTrash">M3 4.5H13M6.5 4.5V3A0.5 0.5 0 0 1 7 2.5H9A0.5 0.5 0 0 1 9.5 3V4.5M4.5 4.5V13A1 1 0 0 0 5.5 14H10.5A1 1 0 0 0 11.5 13V4.5M6.8 7V11.5M9.2 7V11.5</StreamGeometry>
     <!-- Shortest-to-longest bars beside a down arrow: sort ascending. -->
     <StreamGeometry x:Key="IcoSort">M2.5 4H7.5M2.5 8H9.5M2.5 12H11.5M13 3V12M11 10L13 12L15 10</StreamGeometry>

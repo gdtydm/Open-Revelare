@@ -126,6 +126,33 @@ public static class Inversion
         float[] dst = outImg.Data;
         int width = image.Width;
 
+        // Without cross-channel compensation, each input code maps independently. Fold
+        // the endpoints and the exponent into one table per channel, leaving values outside
+        // the table's transmittance range on the same direct calculation as the general path.
+        if (!needDecomp && image.PixelCount >= LutSize * 4)
+        {
+            var positive = GetPositiveLuts(dLut, endpoints, bfActive, bf, bfScale);
+            var red = positive.Channels[0];
+            var green = positive.Channels[1];
+            var blue = positive.Channels[2];
+            ParallelSweep.For(0, image.Height, y =>
+            {
+                int rowStart = y * width * 3;
+                int rowEnd = rowStart + width * 3;
+                for (int i = rowStart; i < rowEnd; i += 3)
+                {
+                    float r = src[i], g = src[i + 1], b = src[i + 2];
+                    dst[i] = r <= 1f ? red.Values[ToIndex(r)]
+                        : ToPositive(es0 * DirectDensity(r, tb0, floorV0) + eo0, bfActive, bf, bfScale);
+                    dst[i + 1] = g <= 1f ? green.Values[ToIndex(g)]
+                        : ToPositive(es1 * DirectDensity(g, tb1, floorV1) + eo1, bfActive, bf, bfScale);
+                    dst[i + 2] = b <= 1f ? blue.Values[ToIndex(b)]
+                        : ToPositive(es2 * DirectDensity(b, tb2, floorV2) + eo2, bfActive, bf, bfScale);
+                }
+            });
+            return outImg;
+        }
+
         ParallelSweep.For(0, image.Height, y =>
         {
             int rowStart = y * width * 3;
@@ -205,21 +232,84 @@ public static class Inversion
                     a2 = aMean + c2;
                 }
 
-                // 6: back to linear (+ black floor, when folded in).
-                float o0 = (float)Math.Exp(a0 * Ln10);
-                float o1 = (float)Math.Exp(a1 * Ln10);
-                float o2 = (float)Math.Exp(a2 * Ln10);
-                if (bfActive)
-                {
-                    o0 = (o0 - bf) * bfScale; if (o0 < 0.0f) o0 = 0.0f;
-                    o1 = (o1 - bf) * bfScale; if (o1 < 0.0f) o1 = 0.0f;
-                    o2 = (o2 - bf) * bfScale; if (o2 < 0.0f) o2 = 0.0f;
-                }
-                dst[i] = o0; dst[i + 1] = o1; dst[i + 2] = o2;
+                dst[i] = ToPositive(a0, bfActive, bf, bfScale);
+                dst[i + 1] = ToPositive(a1, bfActive, bf, bfScale);
+                dst[i + 2] = ToPositive(a2, bfActive, bf, bfScale);
             }
         });
 
         return outImg;
+    }
+
+    private static float ToPositive(double adjusted, bool useBlackFloor, float blackFloor, float blackScale)
+    {
+        float value = (float)Math.Exp(adjusted * Ln10);
+        if (!useBlackFloor) return value;
+        value = (value - blackFloor) * blackScale;
+        return value < 0f ? 0f : value;
+    }
+
+    // The resident Metal pass uses the same density LUT, affine and scalar Cineon
+    // rendering as export. Only the three small tables change when the endpoints move.
+    internal static float[]? BuildDisplayTables(FrameParams cal)
+    {
+        if (!ApproxAll(cal.ChromaChannelScale, 1.0)
+            || (Pipeline.ResolveChromaMatrix(cal) is { } matrix && MatrixIsActive(matrix))
+            || (cal.DecoupleChromaAmp is { } amp && !ApproxAll(amp, 1.0))) return null;
+
+        double[][] density = DensityLuts(cal);
+        var endpoints = DensityEndpoints.For(cal);
+        var display = new float[3 * LutSize];
+        ParallelSweep.Over(display.Length, (from, to) =>
+        {
+            for (int i = from; i < to; i++)
+            {
+                int channel = i / LutSize;
+                double d = density[channel][i % LutSize];
+                display[i] = ToPositive(endpoints.Scale[channel] * d + endpoints.Offset[channel], false, 0f, 1f);
+            }
+        });
+        LogEncoding.ToCineon(display);
+        ColorPipeline.CineonToDisplay(display);
+        return display;
+    }
+
+    private sealed record PositiveChannel(double[] Density, double Scale, double Offset, float[] Values);
+    private sealed record PositiveLuts(PositiveChannel[] Channels, bool UseBlackFloor, float BlackFloor, float BlackScale);
+    private static PositiveLuts? _positiveLuts;
+
+    private static PositiveLuts GetPositiveLuts(double[][] density, DensityEndpoints endpoints,
+        bool useBlackFloor, float blackFloor, float blackScale)
+    {
+        var cached = Volatile.Read(ref _positiveLuts);
+        if (cached is not null && (cached.UseBlackFloor != useBlackFloor || cached.BlackFloor != blackFloor
+            || cached.BlackScale != blackScale))
+            cached = null;
+
+        var channels = new PositiveChannel[3];
+        bool changed = false;
+        for (int c = 0; c < channels.Length; c++)
+        {
+            var previous = cached?.Channels[c];
+            double scale = endpoints.Scale[c], offset = endpoints.Offset[c];
+            if (previous is not null && ReferenceEquals(previous.Density, density[c])
+                && previous.Scale.Equals(scale) && previous.Offset.Equals(offset))
+            {
+                channels[c] = previous;
+                continue;
+            }
+
+            var values = new float[LutSize];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = ToPositive(scale * density[c][i] + offset, useBlackFloor, blackFloor, blackScale);
+            channels[c] = new(density[c], scale, offset, values);
+            changed = true;
+        }
+
+        if (!changed) return cached!;
+        var updated = new PositiveLuts(channels, useBlackFloor, blackFloor, blackScale);
+        Volatile.Write(ref _positiveLuts, updated);
+        return updated;
     }
 
     /// <summary>Reconstruct the 16-bit input level from a [0,1] float and clamp to LUT range.</summary>

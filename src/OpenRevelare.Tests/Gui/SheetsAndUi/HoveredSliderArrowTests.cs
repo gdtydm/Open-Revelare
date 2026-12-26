@@ -1,6 +1,7 @@
 ﻿using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using OpenRevelare.Gui.Controls;
 using OpenRevelare.Gui.Views;
 using Xunit;
@@ -88,6 +89,25 @@ public class HoveredSliderArrowTests
         Assert.False(MainWindow.TryHandleHoveredSliderArrow(e, new Button(), MainWindow.SampleMode.None, row));
         Assert.False(e.Handled);
         Assert.Equal(0.5, row.Value);
+    }
+
+    [Fact]
+    public void Double_clicking_the_track_resets_the_bound_row_and_keeps_it_editable()
+    {
+        var row = new SliderRow { Minimum = -1, Maximum = 3, DefaultValue = 1, Value = 2 };
+        var slider = row.FindControl<ResettableSlider>("Sld")!;
+        using var pointer = new Pointer(0, PointerType.Mouse, true);
+        var pressed = new PointerPressedEventArgs(slider, pointer, slider, default, 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+            KeyModifiers.None, clickCount: 2);
+
+        slider.RaiseEvent(pressed);
+
+        Assert.True(pressed.Handled);
+        Assert.Equal(1, row.Value);
+        Assert.Equal(1m, row.SpinValue);
+        row.SpinValue = 2.5m;
+        Assert.Equal(2.5, slider.Value);
     }
 
     [Theory]

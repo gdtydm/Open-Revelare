@@ -163,6 +163,7 @@ public partial class MainWindow : Window
         SyncQuickPreferenceControls();
         SyncAutoCalibrationModeUi();
         Loc.Changed += SyncAutoCalibrationModeUi;
+        Loc.Changed += RefreshFrameVersionsPane;
         SetUpDropImport();
         SizeChanged += (_, _) => { UpdateWorkspaceLayout(); UpdateRollProgressPlacement(); };
         PreviewWorkspace.SizeChanged += (_, _) =>
@@ -207,11 +208,13 @@ public partial class MainWindow : Window
         AddHandler(SliderRow.InteractionEndedEvent, OnSliderInteractionEnded);
         Curves.InteractionStarted += (_, _) => Vm?.BeginInteractive();
         Curves.InteractionEnded += (_, _) => Vm?.EndInteractive();
+        WireFrameVersionsPane();
         DataContextChanged += (_, _) =>
         {
             UpdateWorkspaceLayout();
             if (DataContext is MainViewModel vm)
             {
+                vm.CurrentFrameVersionsChanged += RefreshFrameVersionsPane;
                 // The engine behind PresentationColorManagement is Lazy ON PURPOSE, and this
                 // line is what defeated it: touching it here constructed LittleCMS during window
                 // construction, so a missing, quarantined or SHA-mismatched lcms2 threw out of
@@ -270,6 +273,9 @@ public partial class MainWindow : Window
                 };
                 vm.PropertyChanged += (_, args) =>
                 {
+                    if (args.PropertyName is nameof(MainViewModel.CurrentFrame) or
+                        nameof(MainViewModel.CanUseFrameVersions) or nameof(MainViewModel.CurrentFrameIdentity))
+                        RefreshFrameVersionsPane();
                     if (args.PropertyName == nameof(MainViewModel.HasImage)) UpdateWorkspaceLayout();
                     if (args.PropertyName == nameof(MainViewModel.Histogram))
                         Curves.SetHistogram(vm.Histogram);
@@ -459,7 +465,7 @@ public partial class MainWindow : Window
     internal enum SampleMode
     {
         None, FilmBase, DMax, NeutralGrey, DisplayNeutral, Black, White, Crop, DustAdd, DustErase,
-        StraightenH, StraightenV,
+        StraightenH, StraightenV, Hsl,
     }
 
     /// <summary>The straighten tools drag a LINE, not a rect — they read an angle, not a region.</summary>
@@ -945,7 +951,7 @@ public partial class MainWindow : Window
     private void SyncSharpPatch()
     {
         if (Vm is not { HasImage: true } vm) return;
-        if (_zoom <= SharpPatchThreshold)
+        if (!WantsSharpPatch())
         {
             _patchDebounce?.Stop();
             vm.ClearSharpPatch();
@@ -955,6 +961,9 @@ public partial class MainWindow : Window
         _patchDebounce.Stop();
         _patchDebounce.Start();
     }
+
+    private bool WantsSharpPatch() => _zoom > SharpPatchThreshold ||
+        (PreviewBitmap is { } bitmap && DisplayedSourceWidth() > bitmap.PixelSize.Width && SourcePixelRatio() >= 0.9999);
 
     private DispatcherTimer? _patchDebounce;
 
@@ -967,7 +976,7 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             t.Stop();
-            if (Vm is not { HasImage: true } vm || _zoom <= SharpPatchThreshold) return;
+            if (Vm is not { HasImage: true } vm || !WantsSharpPatch()) return;
             if (VisibleRoiNorm() is { } roi) _ = vm.RequestSharpPatchAsync(roi);
         };
         return t;
@@ -1051,9 +1060,8 @@ public partial class MainWindow : Window
         double fit = FitScale();
         if (fit <= 0 || PreviewBitmap is not { } bmp || bmp.PixelSize.Width <= 0) return;
         // 1:1 with the SOURCE FILE, not with the preview buffer — see SourcePixelRatio. Solving
-        // bmp.Width · zoom · fit = sourceWidth for zoom. Past it the sharp patch is active
-        // (SharpPatchThreshold is far below), so what lands on screen at 100% is re-rendered from
-        // the original pixels rather than preview pixels magnified.
+        // bmp.Width · zoom · fit = sourceWidth for zoom. WantsSharpPatch requests the
+        // original-resolution detail at that exact scale, including on high-DPI screens.
         double source = DisplayedSourceWidth();
         double oneToOne = source > 0
             ? source / (bmp.PixelSize.Width * fit * RenderScale())
@@ -1062,6 +1070,7 @@ public partial class MainWindow : Window
         // upscaled — see MinZoom. The ceiling is generous: a 100 MP scan in a small window needs
         // a larger multiple of fit to reach 1:1 than a 24 MP one does.
         ZoomAt(new Point(ViewPort.Bounds.Width / 2, ViewPort.Bounds.Height / 2), oneToOne);
+        SyncSharpPatch();
     }
 
     private void OnViewportWheel(object? sender, PointerWheelEventArgs e)
@@ -1117,6 +1126,7 @@ public partial class MainWindow : Window
         NeutralBtn.IsChecked = _mode == SampleMode.DisplayNeutral;
         BlackBtn.IsChecked = _mode == SampleMode.Black;
         WhiteBtn.IsChecked = _mode == SampleMode.White;
+        HslSampleBtn.IsChecked = _mode == SampleMode.Hsl;
         QuickCropBtn.IsChecked = CropBtn.IsChecked = _mode == SampleMode.Crop;
         DustAddBtn.IsChecked = _mode == SampleMode.DustAdd;
         DustEraseBtn.IsChecked = _mode == SampleMode.DustErase;
@@ -1359,6 +1369,7 @@ public partial class MainWindow : Window
         // 实际只有一个主窗口，但配对的 -= 是这个项目里其余订阅一贯的写法。
         TearDownNativeMenu();
         Loc.Changed -= SyncAutoCalibrationModeUi;
+        Loc.Changed -= RefreshFrameVersionsPane;
         base.OnClosing(e);
     }
 
@@ -1630,6 +1641,17 @@ public partial class MainWindow : Window
         ToggleSampling(sender, SampleMode.DisplayNeutral,
             Loc.T("白平衡吸管：在正片上框选一块【本应中性】的地方（灰墙、白纸、路面），松开即解出色温 / 色调。按 Esc 取消。"),
             useNegative: false);
+
+    private void OnSampleHslClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton { IsChecked: true } && ViewNegBtn.IsChecked == true && !_negativeShown)
+        {
+            ViewNegBtn.IsChecked = false;
+            Vm?.ShowPositiveView();
+        }
+        ToggleSampling(sender, SampleMode.Hsl,
+            Loc.T("在正片上点击或框选颜色，按 Esc 取消。"), useNegative: false);
+    }
 
     private void OnSampleBlackClick(object? sender, RoutedEventArgs e) =>
         ToggleSampling(sender, SampleMode.Black,
@@ -2485,7 +2507,7 @@ public partial class MainWindow : Window
         QueueWindowsPresentation();
     }
 
-    private void OnOverlayReleased(object? sender, PointerReleasedEventArgs e)
+    private async void OnOverlayReleased(object? sender, PointerReleasedEventArgs e)
     {
         // Panning moved the visible region, so the patch no longer covers what is on screen —
         // re-ask on RELEASE, not per move: a pan is hundreds of events and each one would
@@ -2538,7 +2560,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var rect = ToNormalisedRect(_dragStart, end);
+        var rect = mode == SampleMode.Hsl ? HslSampleRect(_dragStart, end) : ToNormalisedRect(_dragStart, end);
         // BEFORE ExitMode, which restores the positive view and with it clears the negative flag.
         // The rect was drawn on the ORIENTED negative, so it has to come back into the raw
         // buffer's axes while the view that produced it is still the one on screen — mapping it
@@ -2562,6 +2584,11 @@ public partial class MainWindow : Window
                 case SampleMode.DisplayNeutral: Vm.SampleDisplayNeutral(rect.Value); break;
                 case SampleMode.Black: Vm.SampleBlack(rect.Value); break;
                 case SampleMode.White: Vm.SampleWhite(rect.Value); break;
+                case SampleMode.Hsl:
+                    if (await Vm.SampleHslBandAsync(rect.Value))
+                        HslGroupsList.GetVisualDescendants().OfType<SliderRow>()
+                            .FirstOrDefault(row => row.DataContext is MainViewModel.HslSlider { IsSelected: true })?.BringIntoView();
+                    break;
             }
         }
         catch (Exception ex) { Vm.StatusText = Loc.T("采样失败：") + ex.Message; }
@@ -2610,7 +2637,16 @@ public partial class MainWindow : Window
 
     /// <summary>Map two overlay points to a normalised (x,y,w,h) rect in image space,
     /// undoing the Uniform letterbox (the bitmap is centred and scaled to fit).</summary>
-    private (double X, double Y, double W, double H)? ToNormalisedRect(Point a, Point b)
+    private (double X, double Y, double W, double H)? HslSampleRect(Point a, Point b)
+    {
+        if (Math.Max(Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y)) * _zoom >= 5)
+            return ToNormalisedRect(a, b, minExtent: 0);
+        if (LetterboxRect() is not { } bounds || !bounds.Contains(b)) return null;
+        var radius = new Vector(3 / _zoom, 3 / _zoom);
+        return ToNormalisedRect(b - radius, b + radius, minExtent: 0);
+    }
+
+    private (double X, double Y, double W, double H)? ToNormalisedRect(Point a, Point b, double minExtent = 0.005)
     {
         if (PreviewBitmap is not { } bmp) return null;
         double iw = bmp.PixelSize.Width, ih = bmp.PixelSize.Height;
@@ -2629,7 +2665,7 @@ public partial class MainWindow : Window
         double x1 = Math.Clamp(x0 + w, 0, 1), y1 = Math.Clamp(y0 + h, 0, 1);
         x0 = Math.Clamp(x0, 0, 1); y0 = Math.Clamp(y0, 0, 1);
         w = x1 - x0; h = y1 - y0;
-        if (w < 0.005 || h < 0.005) return null;
+        if (w <= 0 || h <= 0 || w < minExtent || h < minExtent) return null;
         return (x0, y0, w, h);
     }
 
@@ -3219,7 +3255,9 @@ public partial class MainWindow : Window
     private async Task ShowPreferencesAsync(int initialCategory = 0)
     {
         if (_dustTraining.IsSyncingPreferences) return;
+        int historySteps = Settings.Current.FrameHistorySteps;
         await new PreferencesDialog(initialCategory, _dustTraining.ClearCacheAsync).ShowDialog(this);
+        if (Settings.Current.FrameHistorySteps != historySteps) Vm?.ApplyFrameHistoryLimit();
         SyncQuickPreferenceControls();
         Vm?.RefreshViewingPreferences();
         await SyncDustTrainingPreferencesAsync();

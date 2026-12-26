@@ -71,6 +71,120 @@ public sealed class GpuComputeTests
     }
 
     [GpuFact]
+    public void Metal_preview_matches_cpu_exactly_and_reuses_the_prepared_source()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var previous = GpuAcceleration.Mode;
+        try
+        {
+            using var cmm = new LittleCmsEngine();
+            var pixels = Fixture(257, 129);
+            for (int i = 0; i < pixels.Data.Length; i++) pixels.Data[i] = Math.Abs(pixels.Data[i]) + 0.001f;
+            var encoding = new UncharacterizedPixelEncoding(CaptureKind.Synthetic, "test:metal-preview",
+                CompatibilityPolicy.LegacyTreatNumbersAsWorking, TransferState.Unknown, NumericRange.Extended);
+            var source = new WorkingFrame(pixels, WorkingSpaceId.LinearAcesCgV1,
+                WorkingAdmission.LegacyUncharacterizedPassthrough,
+                new SourceDescriptor("test:metal-preview", "Metal preview parity", encoding, "test RGB"));
+            var p = new FrameParams
+            {
+                OutputSpace = "DisplayP3",
+                SprocketEnabled = true,
+                SprocketThreshold = 0.9,
+                Rotation = 1.3,
+                Shadows = 0.2,
+                Contrast = 0.19,
+                Saturation = 0.35,
+                CurvePointsM = [(0, 0.1), (0.4, 0.54), (1, 1)],
+                CurvePointsR = [(0, 0), (0.55, 0.71), (1, 1)],
+                CurvePointsB = [(0, 0), (0.45, 0.34), (1, 1)],
+                CurveHasEndpoints = true,
+            };
+            var film = Pipeline.PrepareFilm(source, p);
+            var prepared = Pipeline.PrepareManagedCurves(film, p, cmm);
+            GpuAcceleration.Mode = GpuAccelerationMode.On;
+            for (int i = 0; i < 4; i++)
+            {
+                p.CurvePointsR[1] = (0.55, 0.64 + i * 0.05);
+                p.CurvePreserveHue = i != 1;
+                if (i == 3) p.Hsl = default(HslSettings).With(HslBand.Red, new(0.7, -0.4, 0.2))
+                    .With(HslBand.Aqua, new(-0.6, 0.3, -0.4));
+                var cpu = Pipeline.RenderManagedCurves(prepared, p);
+                var data = (float[])cpu.Pixels.Data.Clone();
+                var linear = new ImageBuffer(cpu.Pixels.Width, cpu.Pixels.Height, data);
+                var (w, h) = Resample.LongEdgeSize(linear.Width, linear.Height, 113, allowUpscale: false);
+                OutputRender.Decode(data, p.ResolvedOutputSpace);
+                float[] expected = Resample.ResizeOnCpu(linear, w, h);
+                OutputRender.Encode(expected, p.ResolvedOutputSpace);
+
+                Assert.True(Pipeline.TryRenderManagedMetalPreview(prepared, p, 113, reuseInput: true,
+                    out var result, out var fullSize), GpuAcceleration.Diagnostics);
+                Assert.Equal((cpu.Pixels.Width, cpu.Pixels.Height), fullSize);
+                if (p.HasHslAdjustments)
+                {
+                    AssertPreviewColor(expected, result.Pixels.Data);
+                    Assert.Contains(GpuAcceleration.Measurements(), m => m.Workload.StartsWith("metal-preview:resident:")
+                        && m.Workload.EndsWith(":hsl"));
+                }
+                else Assert.Equal(expected, result.Pixels.Data);
+                Assert.Equal(cpu.Encoding, result.Encoding);
+                Assert.Contains(GpuAcceleration.Measurements(), m => m.Workload.StartsWith("metal-preview:resident:"));
+                if (i == 1) GpuAcceleration.ReleasePreview();
+            }
+        }
+        finally { GpuAcceleration.ReleaseResources(); GpuAcceleration.Mode = previous; }
+    }
+
+    [GpuFact]
+    public void Metal_negative_proxy_tracks_endpoints_and_lossless_geometry()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var previous = GpuAcceleration.Mode;
+        try
+        {
+            using var cmm = new LittleCmsEngine();
+            var pixels = Fixture(731, 451);
+            for (int i = 0; i < pixels.Data.Length; i++) pixels.Data[i] = Math.Clamp(pixels.Data[i], 0.001f, 1f);
+            var encoding = new UncharacterizedPixelEncoding(CaptureKind.Synthetic, "test:metal-negative",
+                CompatibilityPolicy.LegacyTreatNumbersAsWorking, TransferState.Unknown, NumericRange.Extended);
+            var source = new WorkingFrame(pixels, WorkingSpaceId.LinearAcesCgV1, WorkingAdmission.LegacyUncharacterizedPassthrough,
+                new SourceDescriptor("test:metal-negative", "Negative preview parity", encoding, "synthetic float32"));
+            var p = new FrameParams
+            {
+                OutputSpace = "DisplayP3", QuarterTurns = 1, FlipH = true, FlipV = true,
+                CropRect = (0.07, 0.13, 0.79, 0.71), SprocketEnabled = true, SprocketThreshold = 0.9,
+                Shadows = 0.15, Highlights = -0.1, Contrast = 0.11, ExposureEv = 0.25,
+                WbGains = [1.05, 1.1, 1.0], CurveHasEndpoints = true, CurvePointsR = [(0, 0), (0.4, 0.45), (1, 1)],
+            };
+            var prepared = Pipeline.PrepareNegative(source, p);
+            GpuAcceleration.Mode = GpuAccelerationMode.On;
+            foreach (double edit in new[] { 0.0, 0.03, 0.06 })
+            {
+                p.DMinPerChannel = [0.20 + edit, 0.30 + edit, 0.40 + edit];
+                p.DMaxPerChannel = [1.95 - edit, 2.1 - edit, 2.25 - edit];
+                if (edit > 0) p.Hsl = default(HslSettings).With(HslBand.Yellow, new(edit * 8, 0.3, -0.4))
+                    .With(HslBand.Magenta, new(-0.5, -0.7, 0.4));
+                var full = Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm);
+                var expected = Resample.ResizeRendered(full, p.ResolvedOutputSpace, 151, false);
+                Assert.True(Pipeline.TryRenderMetalNegativePreview(source, prepared, p, cmm, 151, out var preview),
+                    GpuAcceleration.Diagnostics);
+                Assert.Equal(expected.Encoding, preview.Encoding);
+                AssertPreviewColor(expected.Pixels.Data, preview.Pixels.Data);
+                Assert.True(GpuAcceleration.Measurements().Any(m => m.Workload.StartsWith("metal-negative-preview:resident:")
+                    && m.Workload.EndsWith(":hsl") == p.HasHslAdjustments),
+                    GpuAcceleration.Diagnostics);
+            }
+        }
+        finally { GpuAcceleration.ReleaseResources(); GpuAcceleration.Mode = previous; }
+    }
+
+    private static void AssertPreviewColor(float[] expected, float[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.InRange(Math.Abs(expected[i] - actual[i]), 0f, 13f / 65535f);
+    }
+
+    [GpuFact]
     public void Resident_resize_sharpen_matches_separate_cpu_operations()
     {
         var previous = GpuAcceleration.Mode;

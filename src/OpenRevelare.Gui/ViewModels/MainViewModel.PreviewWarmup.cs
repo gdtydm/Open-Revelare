@@ -30,22 +30,123 @@ public partial class MainViewModel
         return new(frame, source, region, PreviewParametersKey.Create(p), _colorPipelineVersion, lut);
     }
 
-    private CachedPreviewData PrepareDisplayData(WorkingFrame source, FrameParams p,
-        ColorPipelineVersion pipeline, CancellationToken ct, SourceStamp? sourceStamp = null, bool reuseFilm = false)
+    // Keep one active full decode so consecutive edits only rerun the affected stages.
+    private const long PhotoPreviewCacheBytes = 384L << 20;
+    private const long PhotoNegativeCacheBytes = 768L << 20;
+    private PhotoSource? _photoPreviewSource;
+    private sealed record PhotoMaster(PreparedPreviewKey Key, RenderedFrame Rendered);
+    private PhotoMaster? _photoPreviewMaster;
+
+    private void ClearPhotoPreviewBuffers()
     {
-        // Speculative neighbour preparation must not evict the foreground's normal/drag film
-        // stages. It already stores its complete rendered result in the separate bounded cache.
+        Volatile.Write(ref _photoPreviewSource, null);
+        Volatile.Write(ref _photoPreviewMaster, null);
+        _filmPreviews.Clear();
+        GpuAcceleration.ReleasePreview();
+    }
+
+    private (CachedPreviewData Data, RenderedRegion? Patch) PreparePhotoPreview(PreparedPreviewKey key, FrameParams p,
+        (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
+        CancellationToken ct, bool retain, RegionRender.Roi? roi = null, bool useMetal = false)
+    {
+        if (retain) Volatile.Write(ref _photoPreviewMaster, null);
+        return WithPhotoSource(key, p, box, assumption, ct, retain, (source, boxed, reuseFilm) =>
+        {
+            (int W, int H)? photoSize = null;
+            RenderedFrame Render()
+            {
+                if (roi is null && reuseFilm && FilmPreviewCacheEnabled)
+                {
+                    // Resident Metal only needs preview-sized scratch. The export memory
+                    // heuristic budgets several full-frame buffers for the fallback route.
+                    if (_filmPreviews.TryRenderNegativePreview(source, boxed, key.Pipeline,
+                        ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy))
+                    {
+                        photoSize = RegionRender.DisplayedSize(source.Pixels.Width, source.Pixels.Height, boxed);
+                        return proxy;
+                    }
+
+                    return WithPreviewFallbackMemory(source, () => _filmPreviews.RenderPreview(source, boxed,
+                        key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, useMetal, out photoSize));
+                }
+                return RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);
+            }
+            RenderedFrame master = RenderTrace.Measure("preview.pipeline", Render);
+            bool keepMaster = photoSize is null && retain && CanKeepPhotoMaster(master);
+            RenderedRegion? patch = roi is { } bounds && FitsPhotoPatch(bounds, master.Pixels.Width, master.Pixels.Height)
+                ? CropPhotoPatch(master, bounds) : null;
+            var data = PrepareDisplayData(master, boxed, ct, preserveMaster: keepMaster);
+            if (keepMaster)
+                Volatile.Write(ref _photoPreviewMaster, new PhotoMaster(key, master));
+            return (photoSize is { } full ? data with { PhotoSize = full } : data, patch);
+        });
+    }
+
+    private T WithPhotoSource<T>(PreparedPreviewKey key, FrameParams p,
+        (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
+        CancellationToken ct, bool retain, Func<WorkingFrame, FrameParams, bool, T> render)
+    {
+        return ImageIo.RunPhotoExport(ct, () =>
+        {
+            using var trace = RenderTrace.Scope("preview.export-match");
+            key.Source.RequireCurrent();
+            key.Lut?.RequireCurrent();
+            CalibrationSources.RequireCurrent(p);
+            var source = retain ? Volatile.Read(ref _photoPreviewSource) : null;
+            if (source is null || source.Stamp != key.Source || source.Box != box
+                || source.Pipeline != key.Pipeline || source.Assumption != assumption)
+            {
+                if (retain) ClearPhotoPreviewBuffers();
+                long pixels = EstimatePhotoDecodePixels(key.Source.Path, box, RawDecode.IsRawExtension(key.Source.Path));
+                RequireExportMemory(pixels * 48, ct);
+                source = DecodePhotoSource(key.Source, box, key.Pipeline, assumption);
+                ct.ThrowIfCancellationRequested();
+                long? free = _previewAvailableBytes();
+                long budget = OperatingSystem.IsMacOS() && GpuAcceleration.Mode != GpuAccelerationMode.Off
+                    && free is >= (5L << 30) ? PhotoNegativeCacheBytes : PhotoPreviewCacheBytes;
+                if (retain && source.Working.Pixels.PixelCount * 12L <= budget && free is not (>= 0 and < (2L << 30)))
+                    Volatile.Write(ref _photoPreviewSource, source);
+            }
+
+            RequireExportMemory(source.Working.Pixels.PixelCount * 48L, ct);
+            return render(source.Working, PhotoParameters(source, p),
+                retain && ReferenceEquals(source, Volatile.Read(ref _photoPreviewSource)));
+        });
+    }
+
+    private T WithPreviewFallbackMemory<T>(WorkingFrame source, Func<T> render) =>
+        PreferLowMemoryExport(source.Pixels.PixelCount, _previewAvailableBytes())
+            ? ExportExecution.RunLowMemory(render) : render();
+
+    private CachedPreviewData PrepareDisplayData(RenderedFrame master, FrameParams p,
+        CancellationToken ct, bool preserveMaster)
+    {
+        // Resampling the negative before film inversion changes the colors. Average the
+        // finished image in linear light, and use those same pixels for all analysis scopes.
+        RenderedFrame rendered = Resample.ResizeRendered(master, p.ResolvedOutputSpace, PreviewMaxEdge, allowUpscale: false,
+            preserveSource: preserveMaster);
         ct.ThrowIfCancellationRequested();
-        RenderedFrame rendered = RenderTrace.Measure("preview.pipeline",
+        PresentationScene scene = RenderTrace.Measure("preview.scene", () => ConvertPreviewScene(rendered));
+        HistogramData histogram = RenderTrace.Measure("preview.histogram",
+            () => HistogramData.FromFrame(rendered, p.ResolvedOutputTarget.HighlightHeadroom));
+        ct.ThrowIfCancellationRequested();
+        return new(rendered, scene, histogram, (master.Pixels.Width, master.Pixels.Height));
+    }
+
+    private bool CanKeepPhotoMaster(RenderedFrame master) =>
+        master.Pixels.PixelCount * 12L <= PhotoPreviewCacheBytes
+        && _previewAvailableBytes() is not (>= 0 and < (3L << 30));
+
+    private RenderedFrame RenderPhotoMaster(WorkingFrame source, FrameParams p, ColorPipelineVersion pipeline,
+        CancellationToken ct, SourceStamp? sourceStamp, bool reuseFilm)
+    {
+        ct.ThrowIfCancellationRequested();
+        RenderedFrame master = WithPreviewFallbackMemory(source,
             () => reuseFilm && FilmPreviewCacheEnabled
                 ? _filmPreviews.Render(source, p, pipeline, ColorManagement, ct, sourceStamp)
                 : Pipeline.Render(source, p, pipeline, ColorManagement));
         ct.ThrowIfCancellationRequested();
-        PresentationScene scene = RenderTrace.Measure("preview.scene", () => ConvertPreviewScene(rendered));
-        ct.ThrowIfCancellationRequested();
-        HistogramData histogram = RenderTrace.Measure("preview.histogram", () =>
-            HistogramData.FromFrame(rendered, p.ResolvedOutputTarget.HighlightHeadroom));
-        return new(rendered, scene, histogram);
+        return master;
     }
 
     private static readonly bool FilmPreviewCacheEnabled = Environment.GetEnvironmentVariable("OPENREVELARE_FILM_CACHE") != "0";
@@ -77,11 +178,13 @@ public partial class MainViewModel
                 var margin = SplitCropOf(frame);
                 string region = PreviewKey(frame.Path, margin);
                 // Never launch a RAW decode for speculative work or wait behind import jobs.
-                if (_previews.Get(region) is not { Source: { } stamp } entry) continue;
-                FrameParams p = ForRegion(frame.Params.Clone(), frame, margin);
+                if (_previews.Get(region) is not { Source: { } stamp } entry
+                    || RawDecode.IsRawExtension(frame.Path)
+                    || (long)entry.SourceWidth * entry.SourceHeight > 4_000_000) continue;
+                FrameParams p = frame.Params.Clone();
                 PreparedPreviewKey? key = PreparedKey(frame, stamp, region, p);
                 if (key is null || _preparedPreviews.Get(key) is not null) continue;
-                ColorPipelineVersion pipeline = _colorPipelineVersion;
+                TiffInputAssumption assumption = _tiffInputAssumption;
                 // Foreground owns the lane; background only enters when it is immediately free.
                 if (!await _previewRenderLane.WaitAsync(0, cts.Token)) return;
                 CachedPreviewData prepared;
@@ -90,14 +193,14 @@ public partial class MainViewModel
                     prepared = await Task.Run(() =>
                     {
                         using var warmTrace = RenderTrace.Scope("preview.warm.prepare");
-                        return PrepareDisplayData(entry.Working, p, pipeline, cts.Token);
+                        return PreparePhotoPreview(key, p, margin, assumption, cts.Token, retain: false).Data;
                     }, cts.Token);
                 }
                 finally { _previewRenderLane.Release(); }
                 cts.Token.ThrowIfCancellationRequested();
                 if (!MayWarmPreview || switchToken != _switchToken || !ReferenceEquals(active, CurrentFrame)
                     || PreparedKey(frame, SourceStamp.TryCapture(frame.Path), PreviewKey(frame.Path, SplitCropOf(frame)),
-                        ForRegion(frame.Params.Clone(), frame, SplitCropOf(frame))) != key)
+                        frame.Params) != key)
                 { RenderTrace.Count("preview.warm.stale"); continue; }
                 if (_preparedPreviews.Put(key, prepared, generation)) RenderTrace.Count("preview.warm.stored");
             }

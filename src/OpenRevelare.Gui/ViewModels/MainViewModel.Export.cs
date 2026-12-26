@@ -358,11 +358,16 @@ public partial class MainViewModel
     /// the render changes (any edit) or the user zooms back out.</summary>
     public void ClearSharpPatch()
     {
-        _patchCts?.Cancel();
-        _patchToken++;
-        _patchQueued = null;   // whatever was waiting is for a view/render that no longer exists
+        CancelSharpPatchRequest();
         if (Patch is not null) Patch = null;
         SchedulePatchCleanup();
+    }
+
+    private void CancelSharpPatchRequest()
+    {
+        _patchCts?.Cancel();
+        _patchToken++;
+        _patchQueued = null;
     }
 
     /// <summary>
@@ -375,9 +380,7 @@ public partial class MainViewModel
     {
         using var patchTrace = RenderTrace.Scope("zoom.patch.total");
         if (_photoExportActive || CurrentFrame is not { } frame || !HasImage) return;
-        // The before-edits view strips Stage 2 from a chain the region renderer applies whole, so
-        // there is no matching patch to render and the (soft) preview stands in. The NEGATIVE view
-        // does have one — see the negative flag threaded below.
+        // Keep comparison mode on the whole-image preview.
         if (_showingBeforeEdits) return;
         bool negative = _showingNegative;
         // Read on the UI thread, where CurrentFrame is safe to touch, and captured for the
@@ -386,6 +389,14 @@ public partial class MainViewModel
 
         var previewMargin = _previewMargin;
         FrameParams p = WithDustReviewPreview(BuildParams());
+        PreparedPreviewKey? photoKey = null;
+        if (!negative)
+        {
+            photoKey = PreparedKey(frame, _previewStamp, _previewKey, p);
+            // The next positive preview will schedule its own patch once it is visible.
+            if (photoKey is null || photoKey != _publishedPreviewKey) return;
+        }
+        FrameParams photoParams = p.Clone();
         if (previewMargin is not null) p = ForPreview(p).Clone();
         string srcPath = frame.Path;
         int rawWhiteLevel = _previewLinear?.RawWhiteLevel ?? 0;
@@ -418,12 +429,17 @@ public partial class MainViewModel
             frameH = boxY1 - boxY0;
             if (frameW <= 0 || frameH <= 0) return;
         }
-        long cost = RegionRender.SourcePixelsFor(frameW, frameH, p, roi);
+        long cost = negative ? RegionRender.SourcePixelsFor(frameW, frameH, p, roi)
+            : PhotoPatchPixels(roi, _publishedPhotoSize.W, _publishedPhotoSize.H);
         if (cost > RegionRender.MaxSourcePixels)
         {
             ClearSharpPatch();
             return;
         }
+        if (Patch is { } existing && existing.X <= roi.X && existing.Y <= roi.Y
+            && existing.X + existing.W >= roi.X + roi.W && existing.Y + existing.H >= roi.Y + roi.H)
+            return;
+
         // Spend whatever budget the visible area did not use on a WIDER patch. The patch's edge
         // is where the sharp render meets the soft preview, and that seam is visible: zoom out or
         // pan a little and the old patch no longer reaches the edge of the view, leaving a ring
@@ -445,97 +461,91 @@ public partial class MainViewModel
 
         ColorPipelineVersion pipelineVersion = _colorPipelineVersion;
         TiffInputAssumption tiffInputAssumption = _tiffInputAssumption;
-        bool needsDecode = _fullSlot is null || _fullSlot.Box is not null
+        bool needsDecode = negative && (_fullSlot is null || _fullSlot.Box is not null
                            || _fullSlot.PipelineVersion != pipelineVersion
                            || _fullSlot.TiffInputAssumption != tiffInputAssumption
-                           || !string.Equals(_fullSlot.Path, srcPath, StringComparison.OrdinalIgnoreCase);
+                           || !string.Equals(_fullSlot.Path, srcPath, StringComparison.OrdinalIgnoreCase));
         if (needsDecode) ReportBackground(Loc.T("载入全分辨率 …"));
         try
         {
             SourceStamp patchSource = SourceStamp.Capture(srcPath);
             var result = await Task.Run(() =>
             {
-                RenderedRegion region;
-                // Same bounds either way — the two views now share a geometry chain, so they
-                // read the same rectangle of the same file. Kept as the named call because it
-                // states which view is being asked for, and because getting this wrong is silent:
-                // a region decode sized off the other view hands back a patch of somewhere else.
-                var needBox = negative
-                    ? RegionRender.RequiredSourceBoundsNegative(frameW, frameH, p, roi)
-                    : RegionRender.RequiredSourceBounds(frameW, frameH, p, roi);
-                var needFile = (X0: boxX0 + needBox.X0, Y0: boxY0 + needBox.Y0,
-                                X1: boxX0 + needBox.X1, Y1: boxY0 + needBox.Y1);
-                WorkingFrame? slice = RegionSliceFor(
-                    srcPath,
-                    needFile,
-                    fullW,
-                    fullH,
-                    pipelineVersion,
-                    tiffInputAssumption,
-                    rawWhiteLevel);
-                cts.Token.ThrowIfCancellationRequested();
-                if (slice is not null)
+                RenderedRegion? rendered = photoKey is not null
+                    ? PhotoPatch(photoKey, photoParams, previewMargin, tiffInputAssumption, roi, cts.Token)
+                    : NegativePatch();
+                if (rendered is not { } region) return null;
+
+                RenderedRegion? NegativePatch()
                 {
-                    RegionSlot s = _regionSlot!;
-                    region = RegionRender.RenderFromSlice(
-                        slice,
-                        s.X0 - boxX0,
-                        s.Y0 - boxY0,
-                        frameW,
-                        frameH,
-                        p,
-                        roi,
-                        pipelineVersion,
-                        ColorManagement,
-                        negative,
-                        negativeWb);
-                }
-                else
-                {
-                    // The DNG-Converter backend cannot region-decode. Fall back to the whole
-                    // frame, which is what this path always used to do.
-                    WorkingFrame full = LoadFullWorking(
+                    var needBox = RegionRender.RequiredSourceBoundsNegative(frameW, frameH, p, roi);
+                    var needFile = (X0: boxX0 + needBox.X0, Y0: boxY0 + needBox.Y0,
+                                    X1: boxX0 + needBox.X1, Y1: boxY0 + needBox.Y1);
+                    WorkingFrame? slice = RegionSliceFor(
                         srcPath,
+                        needFile,
+                        fullW,
+                        fullH,
                         pipelineVersion,
-                        tiffInputAssumption);
+                        tiffInputAssumption,
+                        rawWhiteLevel);
                     cts.Token.ThrowIfCancellationRequested();
-                    if (rawWhiteLevel > 0 && full.Pixels.RawWhiteLevel != rawWhiteLevel) return null;
-                    if (previewMargin is null)
+                    if (slice is not null)
                     {
-                        region = RegionRender.Render(full, p, roi, pipelineVersion, ColorManagement,
-                            negative, negativeWb);
+                        RegionSlot s = _regionSlot!;
+                        return RegionRender.RenderFromSlice(
+                            slice,
+                            s.X0 - boxX0,
+                            s.Y0 - boxY0,
+                            frameW,
+                            frameH,
+                            p,
+                            roi,
+                            pipelineVersion,
+                            ColorManagement,
+                            negative,
+                            negativeWb);
                     }
                     else
                     {
-                        ImageBuffer pixels = full.Pixels;
-                        int x0 = Math.Clamp(needFile.X0, 0, pixels.Width);
-                        int y0 = Math.Clamp(needFile.Y0, 0, pixels.Height);
-                        int width = Math.Min(needFile.X1, pixels.Width) - x0;
-                        int height = Math.Min(needFile.Y1, pixels.Height) - y0;
-                        if (width <= 0 || height <= 0) return null;
-                        var cropped = new ImageBuffer(width, height).InheritSourceFrom(pixels);
-                        for (int y = 0; y < height; y++)
-                            Array.Copy(pixels.Data, ((y0 + y) * pixels.Width + x0) * 3,
-                                cropped.Data, y * width * 3, width * 3);
-                        region = RegionRender.RenderFromSlice(full.WithPixels(cropped),
-                            needBox.X0, needBox.Y0, frameW, frameH, p, roi,
-                            pipelineVersion, ColorManagement, negative, negativeWb);
+                        // The DNG-Converter backend cannot region-decode. Fall back to the whole
+                        // frame, which is what this path always used to do.
+                        WorkingFrame full = LoadFullWorking(
+                            srcPath,
+                            pipelineVersion,
+                            tiffInputAssumption);
+                        cts.Token.ThrowIfCancellationRequested();
+                        if (rawWhiteLevel > 0 && full.Pixels.RawWhiteLevel != rawWhiteLevel) return null;
+                        if (previewMargin is null)
+                        {
+                            return RegionRender.Render(full, p, roi, pipelineVersion, ColorManagement,
+                                negative, negativeWb);
+                        }
+                        else
+                        {
+                            ImageBuffer pixels = full.Pixels;
+                            int x0 = Math.Clamp(needFile.X0, 0, pixels.Width);
+                            int y0 = Math.Clamp(needFile.Y0, 0, pixels.Height);
+                            int width = Math.Min(needFile.X1, pixels.Width) - x0;
+                            int height = Math.Min(needFile.Y1, pixels.Height) - y0;
+                            if (width <= 0 || height <= 0) return null;
+                            var cropped = new ImageBuffer(width, height).InheritSourceFrom(pixels);
+                            for (int y = 0; y < height; y++)
+                                Array.Copy(pixels.Data, ((y0 + y) * pixels.Width + x0) * 3,
+                                    cropped.Data, y * width * 3, width * 3);
+                            return RegionRender.RenderFromSlice(full.WithPixels(cropped),
+                                needBox.X0, needBox.Y0, frameW, frameH, p, roi,
+                                pipelineVersion, ColorManagement, negative, negativeWb);
+                        }
                     }
                 }
+
                 cts.Token.ThrowIfCancellationRequested();
-                PresentationScene scene = ConvertPreviewScene(region.Frame);
-                RegionRender.Roi realised = region.Realised;
-                return new SharpPatch(
-                    BuildFallbackBitmap(region.Frame, scene),
-                    region.Frame,
-                    scene,
-                    realised.X,
-                    realised.Y,
-                    realised.W,
-                    realised.H);
+                return PrepareSharpPatch(region);
             }, cts.Token);
 
-            if (tok != _patchToken || cts.IsCancellationRequested || !ReferenceEquals(CurrentFrame, frame) || !patchSource.IsCurrent)
+            if (tok != _patchToken || cts.IsCancellationRequested || !ReferenceEquals(CurrentFrame, frame)
+                || (photoKey is not null && photoKey != _publishedPreviewKey) || !patchSource.IsCurrent)
             { result?.Image.Dispose(); return; }
             if (result is not null) { Patch = result; _patchDirty = true; }
         }
@@ -566,6 +576,59 @@ public partial class MainViewModel
                 SchedulePatchCleanup();
             }
         }
+    }
+
+    private static long PhotoPatchPixels(RegionRender.Roi roi, int width, int height) =>
+        (long)Math.Ceiling(roi.W * width) * (long)Math.Ceiling(roi.H * height);
+
+    private static bool FitsPhotoPatch(RegionRender.Roi roi, int width, int height) =>
+        PhotoPatchPixels(roi, width, height) <= RegionRender.MaxSourcePixels;
+
+    private SharpPatch PrepareSharpPatch(RenderedRegion region)
+    {
+        PresentationScene scene = ConvertPreviewScene(region.Frame);
+        RegionRender.Roi realised = region.Realised;
+        return new SharpPatch(BuildFallbackBitmap(region.Frame, scene), region.Frame, scene,
+            realised.X, realised.Y, realised.W, realised.H);
+    }
+
+    private RenderedRegion PhotoPatch(PreparedPreviewKey key, FrameParams p,
+        (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
+        RegionRender.Roi roi, CancellationToken ct)
+    {
+        // Read the zoom patch from the finished export pixels at their native resolution.
+        // A separate regional pipeline can disagree at filter and demosaic boundaries.
+        _previewRenderLane.Wait(ct);
+        try
+        {
+            var cached = Volatile.Read(ref _photoPreviewMaster);
+            if (cached?.Key == key) return CropPhotoPatch(cached.Rendered, roi);
+            return WithPhotoSource(key, p, box, assumption, ct, retain: true, (source, boxed, reuseFilm) =>
+            {
+                var master = RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);
+                if (CanKeepPhotoMaster(master))
+                    Volatile.Write(ref _photoPreviewMaster, new PhotoMaster(key, master));
+                return CropPhotoPatch(master, roi);
+            });
+        }
+        finally { _previewRenderLane.Release(); }
+    }
+
+    private static RenderedRegion CropPhotoPatch(RenderedFrame master, RegionRender.Roi roi)
+    {
+        ImageBuffer pixels = master.Pixels;
+        int x0 = Math.Clamp((int)Math.Floor(roi.X * pixels.Width), 0, pixels.Width - 1);
+        int y0 = Math.Clamp((int)Math.Floor(roi.Y * pixels.Height), 0, pixels.Height - 1);
+        int x1 = Math.Clamp((int)Math.Ceiling((roi.X + roi.W) * pixels.Width), x0 + 1, pixels.Width);
+        int y1 = Math.Clamp((int)Math.Ceiling((roi.Y + roi.H) * pixels.Height), y0 + 1, pixels.Height);
+        int width = x1 - x0, height = y1 - y0;
+        var patch = new ImageBuffer(width, height).InheritSourceFrom(pixels);
+        for (int y = 0; y < height; y++)
+            Array.Copy(pixels.Data, ((y0 + y) * pixels.Width + x0) * 3,
+                patch.Data, y * width * 3, width * 3);
+
+        return new(master.WithPixels(patch), new((double)x0 / pixels.Width, (double)y0 / pixels.Height,
+            (double)width / pixels.Width, (double)height / pixels.Height));
     }
 
 }

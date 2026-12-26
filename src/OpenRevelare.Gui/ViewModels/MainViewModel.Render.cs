@@ -1,15 +1,9 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
-using OpenRevelare.ColorManagement;
 using OpenRevelare.Core;
-using OpenRevelare.Gui.Controls;
-using OpenRevelare.Gui.Interop;
 using OpenRevelare.Gui.Models;
 using OpenRevelare.Gui.Services;
-using OpenRevelare.Presentation;
 
 namespace OpenRevelare.Gui.ViewModels;
 
@@ -18,55 +12,41 @@ namespace OpenRevelare.Gui.ViewModels;
 /// </summary>
 public partial class MainViewModel
 {
-    // ── Preview rendering: debounced when idle, low-latency while dragging ──────
-    //
-    // The debounce is a "wait for quiet" rule, and a slider drag is never quiet: every move
-    // cancelled the pending render and started the 50 ms wait again, so the picture did not move
-    // at all until the user stopped — the control was live but the image was not following it.
-    //
-    // A drag therefore switches strategy entirely, the way the source does
-    // (main_window.py::_on_interaction_started):
-    //
-    //   • No debounce. A move requests a render immediately.
-    //   • Half the preview's long edge, i.e. a quarter of the pixels. The heavy density inversion
-    //     re-runs on every move because FilmBase/WB edits invalidate everything upstream of it.
-    //   • The downsampled source is computed ONCE per drag and reused. It cannot change mid-drag
-    //     (the frame, its decode and the photometric chain are all fixed), and re-deriving it per
-    //     move costs more than the render it feeds.
-    //   • One background render at a time. Moves arriving during a pass are coalesced into
-    //     the next pass's latest parameters, keeping input responsive without queuing old frames.
-    //
-    // Release restores full resolution with one immediate, un-debounced pass.
+    // Every positive preview uses the export rendering path. During a drag there is one
+    // active render and one pending request carrying the latest parameters.
     private bool _interacting;
     private Stopwatch? _frameSwitchTrace;
     private bool _interactiveRunning;
     private bool _interactivePending;
-    private ImageBuffer? _dragSmall;
-    private WorkingFrame? _dragSource;
+    private CancellationTokenSource? _interactiveRenderCts;
+    private PreparedPreviewKey? _publishedPreviewKey;
+    private (int W, int H) _publishedPhotoSize;
     internal Task InteractiveRenderTask { get; private set; } = Task.CompletedTask;
     internal Task ScheduledRenderTask { get; private set; } = Task.CompletedTask;
-    private const int DragMaxEdge = PreviewMaxEdge / 2;
 
-    /// <summary>A slider thumb or curve point was grabbed — enter low-latency drag mode.</summary>
     public void BeginInteractive()
     {
         CancelPreviewWarmup();
-        CommitUndo();          // the grab closes the previous edit; the drag itself is one step
-        _renderCts?.Cancel();  // whatever the last change queued is about to be superseded
+        CommitUndo();
+        _renderCts?.Cancel();
         _interacting = true;
         _interactivePending = false;
-        _dragSmall = null;
-        _dragSource = null;
     }
 
-    /// <summary>Released — back to full resolution, immediately.</summary>
     public void EndInteractive()
     {
         if (!_interacting) return;
         _interacting = false;
+        ScheduleUndoCommit();
+
+        if (!_suppressRender && _interactiveRunning
+            && _interactiveRenderCts is { IsCancellationRequested: false })
+        {
+            ScheduledRenderTask = InteractiveRenderTask;
+            return;
+        }
+
         _interactivePending = false;
-        _dragSmall = null;
-        _dragSource = null;
         _renderCts?.Cancel();
         RenderNow();
     }
@@ -101,12 +81,6 @@ public partial class MainViewModel
         // the whole GEOMETRY chain: a turn, a straighten or a crop applied while it is up has to
         // move the negative with it, or the two views stop agreeing the moment one is toggled.
         if (_showingNegative) { RefreshNegativeView(); return; }
-        if (_showingBeforeEdits) { ShowBeforeEdits(); return; }
-        // Any edit invalidates the sharp patch — it was rendered under the OLD parameters, and
-        // leaving it up would show a stale rectangle pasted over a freshly rendered preview.
-        // The synchronous negative/before branches clear it inside their complete publication;
-        // an asynchronous positive render must drop it immediately while the new pass is pending.
-        ClearSharpPatch();
         if (_interacting) { RenderInteractive(); return; }
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
@@ -126,19 +100,22 @@ public partial class MainViewModel
         catch (Exception ex) { ReportRenderFailure(ex); }
     }
 
-    /// <summary>Full-resolution render with no debounce — the settling pass after a drag.</summary>
-    private async void RenderNow()
+    /// <summary>Request a preview immediately.</summary>
+    private void RenderNow()
     {
         CancelPreviewWarmup();
         if (_suppressRender || _previewLinear is null) return;
         if (!EnsureCurrentPreviewSource()) return;
         if (_showingNegative) { RefreshNegativeView(); return; }
-        if (_showingBeforeEdits) { ShowBeforeEdits(); return; }
-        ClearSharpPatch();
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
         _renderCts = cts;
-        try { await RenderPreviewAsync(BuildParams(), cts.Token); }
+        ScheduledRenderTask = RunSettlingRenderAsync(cts.Token);
+    }
+
+    private async Task RunSettlingRenderAsync(CancellationToken ct)
+    {
+        try { await RenderPreviewAsync(BuildParams(), ct); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { ReportRenderFailure(ex); }
     }
@@ -157,145 +134,147 @@ public partial class MainViewModel
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
         _renderCts = cts;
+        _interactiveRenderCts = cts;
         WorkingFrame source = _previewWorking!;
-        ImageBuffer? cached = ReferenceEquals(_dragSource, source) ? _dragSmall : null;
         try
         {
-            WorkingFrame small = cached is not null ? source.WithPixels(cached) : await Task.Run(() =>
-                source.WithPixels(Resample.Box(source.Pixels, DragMaxEdge)), cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            _dragSmall = small.Pixels;
-            _dragSource = source;
-            while (_interacting && _interactivePending && !cts.IsCancellationRequested
-                   && !_showingNegative && !_showingBeforeEdits)
+            // On release, finish the latest requested render through the same path.
+            while (_interactivePending && !cts.IsCancellationRequested
+                   && ReferenceEquals(source, _previewWorking) && !_showingNegative)
             {
                 _interactivePending = false;
                 using var dragTrace = RenderTrace.Scope("drag.total");
-                await RenderPreviewAsync(BuildParams(), cts.Token, small);
+                await RenderPreviewAsync(BuildParams(), cts.Token, interactive: true);
             }
+            if (!cts.IsCancellationRequested && !_interacting) SchedulePreviewWarmup();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { ReportRenderFailure(ex); }
         finally
         {
+            _interactiveRenderCts = null;
             _interactiveRunning = false;
-            // A new drag may start while a cancelled pass is draining. It still gets its
-            // own source and token; the old pass must never publish over the settling frame.
-            if (_interacting && _interactivePending && !_disposed && !_showingNegative && !_showingBeforeEdits)
+            if (_interacting && _interactivePending && !_disposed && !_showingNegative)
                 RenderInteractive();
         }
     }
 
-    private async Task RenderPreviewAsync(FrameParams p, CancellationToken ct, WorkingFrame? interactiveSource = null)
+    private async Task RenderPreviewAsync(FrameParams p, CancellationToken ct, bool interactive = false)
     {
-        CancelPreviewWarmup();
         using var totalTrace = RenderTrace.Scope("preview.total");
-        WorkingFrame source = interactiveSource ?? _previewWorking!;
-        p = ForPreview(WithDustReviewPreview(p)).Clone();
-        ColorPipelineVersion pipelineVersion = _colorPipelineVersion;
-        // Captured now, not read at apply time: if the user switches frames while this render is
-        // in flight, the thumbnail it produces still belongs to the frame it was rendered from.
+        WorkingFrame samplingSource = _previewWorking!;
+        if (_showingBeforeEdits) RollFrame.ResetScene(p);
+        p = WithDustReviewPreview(p).Clone();
+
         RollFrame? frame = CurrentFrame;
         SourceStamp? sourceStamp = _previewStamp;
-        PreparedPreviewKey? preparedKey = interactiveSource is null ? PreparedKey(frame, sourceStamp, _previewKey, p) : null;
-        long preparedGeneration = _preparedPreviews.Generation;
+        PreparedPreviewKey? key = PreparedKey(frame, sourceStamp, _previewKey, p);
+        if (key is null || key == _publishedPreviewKey) return;
 
+        var box = _previewMargin;
+        var assumption = _tiffInputAssumption;
+        long generation = _preparedPreviews.Generation;
         bool wantClipping = ShowClipping;
+        bool wantThumbnail = !_showingBeforeEdits && !RollAnalysisPending && !_cropEditing && !HasDustPreviewOverride;
+        FrameParams? thumbnailParams = wantThumbnail && p.ResolvedOutputTarget.IsExtended
+            ? ForPreview(p).Clone() : null;
 
-        bool wantThumbnail = interactiveSource is null && frame is not null && !RollAnalysisPending
-            && !HasDustPreviewOverride;
+        SharpPatch? previousPatch = !_showingBeforeEdits && _publishedPreviewKey is { } published
+            && ReferenceEquals(published.Frame, key.Frame) && published.Region == key.Region ? Patch : null;
+        RegionRender.Roi? roi = previousPatch is { } current ? new(current.X, current.Y, current.W, current.H) : null;
 
-        (Bitmap bmp, HistogramData hist, Bitmap? thumb, WriteableBitmap? clip,
-         PresentationScene scene, PresentationScene? clipScene, RenderedFrame rendered) = await Task.Run(async () =>
+        var (preview, thumbnail, sharp, photoSize) = await Task.Run(async () =>
         {
             await _previewRenderLane.WaitAsync(ct);
-            Bitmap? bitmap = null;
-            Bitmap? thumbnail = null;
-            WriteableBitmap? clipping = null;
             try
             {
                 ct.ThrowIfCancellationRequested();
-                CachedPreviewData? prepared = preparedKey is null ? null : _preparedPreviews.Get(preparedKey);
+                CachedPreviewData? prepared = _preparedPreviews.Get(key);
                 RenderTrace.Count(prepared is null ? "preview.prepared.miss" : "preview.prepared.hit");
-                prepared ??= PrepareDisplayData(source, p, pipelineVersion, ct, sourceStamp, reuseFilm: true);
-                RenderedFrame rendered = prepared.Rendered;
-                ImageBuffer outImg = rendered.Pixels;
-                PresentationScene scene = prepared.Scene;
+                RenderedRegion? patch = null;
+                var cachedMaster = Volatile.Read(ref _photoPreviewMaster);
+                if (prepared is null || (roi is not null && cachedMaster?.Key != key))
+                    (prepared, patch) = PreparePhotoPreview(key, p, box, assumption, ct, retain: true, roi: roi,
+                        useMetal: interactive);
+                else if (roi is { } bounds && cachedMaster?.Key == key
+                    && FitsPhotoPatch(bounds, prepared.PhotoSize.W, prepared.PhotoSize.H))
+                    patch = CropPhotoPatch(cachedMaster.Rendered, bounds);
+                key.Source.RequireCurrent();
+                key.Lut?.RequireCurrent();
+                CalibrationSources.RequireCurrent(p);
                 ct.ThrowIfCancellationRequested();
-                // Histogram on the same buffer that feeds the display (Basic = already sRGB-encoded).
-                HistogramData h = prepared.Histogram;
-                ct.ThrowIfCancellationRequested();
-                ClippingMasks? masks = wantClipping ? DetectClipping(outImg) : null;
-                clipping = masks is { } detected
-                    ? BuildClippingOverlay(outImg, detected)
-                    : null;
-                PresentationScene? clipScene = masks is { } sceneMasks
-                    ? BuildClippingPresentationScene(outImg, sceneMasks)
-                    : null;
-                ct.ThrowIfCancellationRequested();
-                // The film strip gets a SCALED COPY of this same finished positive — it does not run
-                // its own pipeline pass. Until now the current frame's thumbnail was only rebuilt when
-                // you LEFT the frame, so the strip showed a stale version of whatever you were
-                // actively adjusting. Reusing the render costs one box pass over an image that is
-                // already in cache, which is why the source does it here too
-                // (main_window.py::_on_process_done → _film_strip.update_thumbnail(result)) rather
-                // than paying for a second inversion. outImg is already cropped and oriented, so the
-                // thumbnail matches the frame as composed.
-                //
-                // Not on an HDR roll, though: the strip is an SDR surface and shows the SDR rendition
-                // (D-031), which is a different shoulder, not a scaled copy of the extended render.
-                // A second pass over a 256 px source is a few milliseconds; the SDR roll keeps the copy.
-                if (wantThumbnail)
+                _preparedPreviews.Put(key, prepared, generation);
+
+                Bitmap? tile = null;
+                SharpPatch? detail = null;
+                try
                 {
-                    RenderedFrame thumbnailFrame = rendered.Encoding.Range == NumericRange.Extended
-                        ? ThumbnailRenderer.Render(source, p, pipelineVersion, ColorManagement)
-                        : rendered.WithPixels(Resample.Box(outImg, ThumbnailRenderer.MaxEdge));
-                    ct.ThrowIfCancellationRequested();
-                    thumbnail = BuildFallbackBitmap(thumbnailFrame);
+                    if (wantThumbnail)
+                    {
+                        RenderedFrame tileFrame = thumbnailParams is not null
+                            ? ThumbnailRenderer.Render(samplingSource, thumbnailParams, key.Pipeline, ColorManagement)
+                            : Resample.ResizeRendered(prepared.Rendered, p.ResolvedOutputSpace,
+                                ThumbnailRenderer.MaxEdge, allowUpscale: false);
+                        tile = BuildFallbackBitmap(tileFrame);
+                    }
+                    if (patch is { } region) detail = PrepareSharpPatch(region);
+                    return (PreparePreview(prepared.Rendered, wantClipping, prepared.Scene,
+                        histogram: prepared.Histogram), tile, detail, prepared.PhotoSize);
                 }
-                bitmap = RenderTrace.Measure("preview.fallback", () => BuildFallbackBitmap(rendered, scene));
-                sourceStamp?.RequireCurrent();
-                ct.ThrowIfCancellationRequested();
-                if (preparedKey is not null) _preparedPreviews.Put(preparedKey, prepared, preparedGeneration);
-                return (bitmap, h, thumbnail, clipping,
-                        scene, clipScene, rendered);
-            }
-            catch
-            {
-                bitmap?.Dispose();
-                thumbnail?.Dispose();
-                clipping?.Dispose();
-                throw;
+                catch
+                {
+                    tile?.Dispose();
+                    detail?.Image.Dispose();
+                    throw;
+                }
             }
             finally { _previewRenderLane.Release(); }
         }, ct);
 
-        if (ct.IsCancellationRequested) { bmp.Dispose(); thumb?.Dispose(); clip?.Dispose(); return; }
         void Apply()
         {
             using var publishTrace = RenderTrace.Scope("preview.publish");
-            if (ct.IsCancellationRequested || !ReferenceEquals(frame, CurrentFrame)
-                || (interactiveSource is not null && (!_interacting || _showingNegative || _showingBeforeEdits))
-                || sourceStamp is { IsCurrent: false })
-            { RenderTrace.Count("preview.publish.stale"); bmp.Dispose(); thumb?.Dispose(); clip?.Dispose(); return; }
-            PublishCompletePreview(
-                rendered,
-                scene,
-                bmp,
-                hist,
-                clip,
-                clipScene,
-                refreshSprocketMask: true);
-            if (frame is not null && thumb is not null) SetThumbnail(frame, thumb);
-            else thumb?.Dispose();
+            if (ct.IsCancellationRequested || !ReferenceEquals(key.Frame, CurrentFrame)
+                || !ReferenceEquals(samplingSource, _previewWorking) || _showingNegative
+                || (interactive && !_interacting && _interactivePending)
+                || !key.Source.IsCurrent || key.Lut is { IsCurrent: false })
+            {
+                RenderTrace.Count("preview.publish.stale");
+                preview.Fallback.Dispose();
+                preview.ClippingOverlay?.Dispose();
+                thumbnail?.Dispose();
+                sharp?.Image.Dispose();
+                return;
+            }
+
+            _publishedPreviewKey = key;
+            _publishedPhotoSize = photoSize;
+            CancelSharpPatchRequest();
+            UpdatePresentation(() =>
+            {
+                if (sharp is not null && !ReferenceEquals(Patch, previousPatch))
+                {
+                    sharp.Image.Dispose();
+                    sharp = null;
+                }
+                Patch = sharp;
+                PublishCompletePreview(preview, refreshSprocketMask: true);
+                if (ShowClipping != wantClipping) OnShowClippingChanged(ShowClipping);
+            });
+            if (thumbnail is not null)
+            {
+                SetThumbnail(key.Frame, thumbnail);
+                _publishedThumbnailKey = key;
+            }
             if (_frameSwitchTrace is { } switchTrace)
             {
                 RenderTrace.Observe("frame.switch.first-publication", switchTrace.Elapsed.TotalMilliseconds);
                 _frameSwitchTrace = null;
             }
-            if (interactiveSource is null && !HasDustPreviewOverride) SchedulePreviewWarmup();
         }
+
         if (Dispatcher.UIThread.CheckAccess()) Apply();
         else await Dispatcher.UIThread.InvokeAsync(Apply);
+        if (!interactive && !ct.IsCancellationRequested && !HasDustPreviewOverride) SchedulePreviewWarmup();
     }
 }

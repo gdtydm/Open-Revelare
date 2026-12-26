@@ -66,7 +66,7 @@ public static class PhotoExportService
             RenderedFrame positive = Pipeline.RenderSdrRendition(
                 request.Working, ep, request.PipelineVersion, colorManagement, dngSpace);
             ImageBuffer pixels = request.Downsample
-                ? Resample.ToLongEdge(positive.Pixels, request.MaxLongEdge, request.AllowUpscale)
+                ? Resample.ResizeRendered(positive, dngSpace, request.MaxLongEdge, request.AllowUpscale).Pixels
                 : positive.Pixels;
             CheckSources(request.VerifySourcesCurrent, ct);
             LinearDng.Write(pixels, dngSpace, request.OutputPath, cameraModel: request.DngCameraModel,
@@ -84,7 +84,7 @@ public static class PhotoExportService
 
         if (sdrBase is null)
         {
-            master = PrepareSingleRendition(master, request);
+            master = PrepareSingleRendition(master, ep.ResolvedOutputSpace, request);
             CheckSources(request.VerifySourcesCurrent, ct);
             var fit = WriteSingleRendition(master, request.Container, request.OutputPath,
                 request.TiffCompression, request.JpegQuality, request.HeicQuality, request.MaxFileBytes,
@@ -95,8 +95,9 @@ public static class PhotoExportService
         if (request.Downsample)
         {
             // Both layers must stay on the same output pixel grid.
-            sdrBase = sdrBase.WithPixels(Resample.ToLongEdge(sdrBase.Pixels, request.MaxLongEdge, request.AllowUpscale));
-            master = master.WithPixels(Resample.ToLongEdge(master.Pixels, request.MaxLongEdge, request.AllowUpscale));
+            sdrBase = Resample.ResizeRendered(sdrBase, baseSpace, request.MaxLongEdge, request.AllowUpscale, preserveSource: false);
+            master = Resample.ResizeRendered(master, ep.ResolvedOutputSpace, request.MaxLongEdge, request.AllowUpscale,
+                preserveSource: ReferenceEquals(master, request.PreRenderedMaster));
         }
         CheckSources(request.VerifySourcesCurrent, ct);
         return new PhotoExportResult(master, sdrBase, WriteGainMap(master, sdrBase, baseSpace, ep.ResolvedOutputTarget, request));
@@ -148,15 +149,19 @@ public static class PhotoExportService
         ct.ThrowIfCancellationRequested();
     }
 
-    private static RenderedFrame PrepareSingleRendition(RenderedFrame master, PhotoExportRequest request)
+    private static RenderedFrame PrepareSingleRendition(RenderedFrame master, ColorSpaceDef outputSpace,
+        PhotoExportRequest request)
     {
-        // Resize the finished render so Stage 1 still measures the original pixels.
-        if (request.Downsample && request.ApplySharpen && request.Sharpen != OutputSharpen.Level.None)
+        // The fused path can operate directly on renditions that are already linear.
+        if (master.Encoding.Transfer != TransferState.ProfileEncoded && request.Downsample
+            && request.ApplySharpen && request.Sharpen != OutputSharpen.Level.None)
             return master.WithPixels(OutputSharpen.ResizeAndApply(
                 master.Pixels, request.MaxLongEdge, request.AllowUpscale, request.Sharpen));
 
+        // Resize the finished render so Stage 1 still measures the original pixels.
         var output = request.Downsample
-            ? master.WithPixels(Resample.ToLongEdge(master.Pixels, request.MaxLongEdge, request.AllowUpscale))
+            ? Resample.ResizeRendered(master, outputSpace, request.MaxLongEdge, request.AllowUpscale,
+                preserveSource: ReferenceEquals(master, request.PreRenderedMaster))
             : master;
         if (request.ApplySharpen)
         {

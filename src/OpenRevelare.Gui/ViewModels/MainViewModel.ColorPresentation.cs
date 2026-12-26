@@ -37,7 +37,6 @@ public partial class MainViewModel
     [ObservableProperty] private long _presentationRevision;
 
     private RenderedFrame? _previewRenderedFrame;
-    private RenderedFrame? _savedPositiveRenderedFrame;
     private readonly PresentationRevisionCoordinator _presentationRevisions = new();
 
     private sealed record PreparedPreview(
@@ -139,7 +138,8 @@ public partial class MainViewModel
         RenderedFrame rendered,
         bool clippingEnabled,
         PresentationScene? scene = null,
-        Bitmap? fallback = null)
+        Bitmap? fallback = null,
+        HistogramData? histogram = null)
     {
         ArgumentNullException.ThrowIfNull(rendered);
         scene ??= ConvertPreviewScene(rendered);
@@ -151,7 +151,7 @@ public partial class MainViewModel
             fallback,
             // The roll's target, read off the picker: HdrPeakNits is roll-level, so every frame
             // this method can be handed was rendered for it.
-            HistogramData.FromFrame(rendered, CurrentTargetHeadroom),
+            histogram ?? HistogramData.FromFrame(rendered, CurrentTargetHeadroom),
             masks is { } detected ? BuildClippingOverlay(rendered.Pixels, detected) : null,
             masks is { } sceneMasks
                 ? BuildClippingPresentationScene(rendered.Pixels, sceneMasks)
@@ -205,6 +205,7 @@ public partial class MainViewModel
 
     private void ClearPreviewPresentation()
     {
+        _publishedPreviewKey = null;
         UpdatePresentation(() =>
         {
             _previewRenderedFrame = null;

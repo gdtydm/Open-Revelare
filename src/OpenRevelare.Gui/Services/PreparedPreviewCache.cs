@@ -8,7 +8,8 @@ namespace OpenRevelare.Gui.Services;
 internal sealed record PreparedPreviewKey(RollFrame Frame, SourceStamp Source, string Region,
     string Parameters, ColorPipelineVersion Pipeline, SourceStamp? Lut);
 
-internal sealed record CachedPreviewData(RenderedFrame Rendered, PresentationScene Scene, HistogramData Histogram)
+internal sealed record CachedPreviewData(RenderedFrame Rendered, PresentationScene Scene, HistogramData Histogram,
+    (int W, int H) PhotoSize = default)
 {
     internal long Bytes => (long)Rendered.Pixels.Data.Length * sizeof(float)
         + (long)Scene.LinearExtendedSrgbRgba.Length * sizeof(ushort)

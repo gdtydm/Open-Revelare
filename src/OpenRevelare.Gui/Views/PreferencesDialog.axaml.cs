@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -42,6 +43,7 @@ public sealed class PreferencesDialog : Window
     private ComboBox _concurrency = new();
     private ComboBox _exportConcurrency = new();
     private ComboBox _gpu = new();
+    private NumericUpDown _historySteps = new();
     private ListBox _category = new();
     private TextBlock _dngNote = new();
     private TextBlock _concurrencyNote = new();
@@ -72,7 +74,7 @@ public sealed class PreferencesDialog : Window
                                 bool CacheOn, bool CachePersist, string CacheDir, int CacheBudget,
                                 string SheetDir, int SheetBudget, bool DustTrainingOn, string DustTrainingDir,
                                 int DustTrainingBudget, bool AutoInvert, int Gpu, bool CameraColor,
-                                int Category, bool SequentialExport);
+                                int Category, bool SequentialExport, int HistorySteps);
 
     private readonly record struct StorageSelection(string? Cache, bool Persistent, string? Sheets, string? Dust);
     private sealed record ModelStorageReading(StoragePathEntry PureNeg, bool PureNegInstalled, bool PureNegInUse,
@@ -125,7 +127,8 @@ public sealed class PreferencesDialog : Window
             Gpu: s.GpuMode == GpuAccelerationMode.Off ? 1 : 0,
             CameraColor: s.CharacterizeRawNegativeView,
             Category: initialCategory,
-            SequentialExport: s.SequentialPhotoExport));
+            SequentialExport: s.SequentialPhotoExport,
+            HistorySteps: s.FrameHistorySteps));
     }
 
     private State Snapshot() => new(
@@ -147,7 +150,8 @@ public sealed class PreferencesDialog : Window
         Gpu: Math.Max(0, _gpu.SelectedIndex),
         CameraColor: _cameraColor.IsChecked ?? false,
         Category: Math.Max(0, _category.SelectedIndex),
-        SequentialExport: _exportConcurrency.SelectedIndex == 1);
+        SequentialExport: _exportConcurrency.SelectedIndex == 1,
+        HistorySteps: ReadHistorySteps());
 
     private void Build(State v)
     {
@@ -159,6 +163,12 @@ public sealed class PreferencesDialog : Window
         _backend = Combo(new[] { Loc.T("自动（LibRaw；打不开的文件才用 DNG Converter）"), "LibRaw", "Adobe DNG Converter" }, v.Backend);
         _fbdd = Combo(new[] { Loc.T("关闭", "FBDD"), Loc.T("轻度"), Loc.T("完全") }, v.Fbdd);
         _theme = Combo(new[] { Loc.T("深色"), Loc.T("浅色") }, v.Theme);
+        _historySteps = new NumericUpDown
+        {
+            Minimum = 1, Maximum = int.MaxValue, Increment = 1, FormatString = "0", Value = v.HistorySteps,
+            ParsingNumberStyle = NumberStyles.Integer,
+        };
+        AutomationProperties.SetName(_historySteps, Loc.T("每张照片保留的历史步数"));
         _gpu = Combo(new[] { Loc.T("自动（按实测选择 CPU 或 GPU）"), Loc.T("关闭", "GPU") }, v.Gpu);
         // Each language names ITSELF, untranslated — someone who lands in the wrong one has to be
         // able to find the way back out, and "Chinese" is no help if you only read 中文.
@@ -303,7 +313,10 @@ public sealed class PreferencesDialog : Window
                 Row("界面语言 / Language", _language)),
             PreferenceCard(Loc.T("导入默认值"),
                 _autoInvert,
-                Description(Loc.T("只设置下一次导入的默认状态；导入窗口仍可逐次修改。"))));
+                Description(Loc.T("只设置下一次导入的默认状态；导入窗口仍可逐次修改。"))),
+            PreferenceCard(Loc.T("历史记录"),
+                Row(Loc.T("每张照片保留的历史步数"), _historySteps),
+                Description(Loc.T("超出上限时移除最早的历史步骤。命名快照单独保留。"))));
 
         Control imaging = CategoryPage(
             Loc.T("图像与性能"),
@@ -889,6 +902,9 @@ public sealed class PreferencesDialog : Window
         return g;
     }
 
+    private int ReadHistorySteps() => (int)Math.Clamp(
+        _historySteps.Value ?? Settings.DefaultFrameHistorySteps, 1, int.MaxValue);
+
     private void Persist()
     {
         Settings.Model s = Settings.Current;
@@ -897,6 +913,7 @@ public sealed class PreferencesDialog : Window
         s.CharacterizeRawNegativeView = _cameraColor.IsChecked ?? false;
         s.Theme = _theme.SelectedIndex == 1 ? "light" : "dark";
         s.Language = _language.SelectedIndex switch { 1 => "zh", 2 => "en", _ => "auto" };
+        s.FrameHistorySteps = ReadHistorySteps();
         s.DecodeConcurrency = Math.Max(0, _concurrency.SelectedIndex);
         s.SequentialPhotoExport = _exportConcurrency.SelectedIndex == 1;
         s.GpuMode = _gpu.SelectedIndex == 1 ? GpuAccelerationMode.Off : GpuAccelerationMode.Auto;
