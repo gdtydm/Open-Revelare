@@ -13,10 +13,10 @@ struct Session {
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> resize, horizontal, vertical, film, preview;
     std::array<id<MTLBuffer>,std::tuple_size_v<BufferPlan>> buffers{};
-    uint64_t preview_source = 0;
+    uint64_t preview_source = 0, mixer_id = 0;
     bool preview_transfers = false;
 
-    void clear_buffers() { buffers = {}; preview_source = 0; preview_transfers = false; }
+    void clear_buffers() { buffers = {}; mixer_id = 0; preview_source = 0; preview_transfers = false; }
     void release_preview() {
         if (preview_source == 0) return;
         clear_buffers();
@@ -67,6 +67,8 @@ struct Session {
             // Apple Silicon/integrated GPUs share memory. Discrete Intel-Mac GPUs
             // need managed resources and explicit CPU/GPU synchronization.
             MTLResourceOptions storage = device.hasUnifiedMemory ? MTLResourceStorageModeShared : MTLResourceStorageModeManaged;
+            // Mixer pixels never cross the GPU boundary.
+            if (slot == 11) storage = MTLResourceStorageModePrivate;
             buffers[slot] = [device newBufferWithLength:bytes options:storage];
             if (!buffers[slot]) throw std::bad_alloc();
         }
@@ -227,10 +229,12 @@ static int grade_preview(void* session, const float* input, const uint8_t* fill,
     const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
     const float* transfers, const float* curves, size_t curve_count, const PreviewGrade* grade,
     const float* negative, size_t negative_count, const float* negative_grade, const PreviewGrid& grid,
-    char* error, int error_size) {
+    char* error, int error_size, uint64_t mixer_id = 0) {
     @autoreleasepool {
         auto& s = *static_cast<Session*>(session);
         try {
+            if (curve_count != 4*256 + ((grade->flags & 1024) ? 3*33*33*33 : 0))
+                throw std::runtime_error("Unexpected mixer table length");
             size_t pixels = size_t(sw)*sh;
             size_t mask_count = fill ? (pixels+3)/4 : 1;
             constexpr size_t transfer_count = 2*65536;
@@ -238,7 +242,19 @@ static int grade_preview(void* session, const float* input, const uint8_t* fill,
             plan[1] = size_t(dw)*grid.height*12;
             plan[7] = transfer_count*4; plan[8] = mask_count*4; plan[9] = curve_count*4;
             plan[10] = negative_count*4;
+            // The cache is expendable. Keep the streaming tile path available
+            // even if the additional allocation would exceed the device budget.
+            if (mixer_id) {
+                plan[11] = size_t(grid.width)*grid.height*16;
+                try { plan_bytes(plan,s.device.maxBufferLength,s.device.recommendedMaxWorkingSetSize/2); }
+                catch (const resource_unavailable&) { plan[11] = 0; mixer_id = 0; }
+            }
+            if (!mixer_id) { s.buffers[11] = nil; s.mixer_id = 0; }
             s.prepare(plan);
+            if (mixer_id) {
+                try { s.buffer(11,plan[11]/4); }
+                catch (const std::bad_alloc&) { mixer_id = 0; s.mixer_id = 0; }
+            }
             if (s.preview_source != source_id) {
                 s.buffer(0,pixels*3,input);
                 s.buffer(8,mask_count);
@@ -258,6 +274,21 @@ static int grade_preview(void* session, const float* input, const uint8_t* fill,
             id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
             if (!encoder) throw std::runtime_error("Cannot create Metal preview encoder");
             Params p{grid.width,grid.height,dw,grid.height,0,0,0,0,0};
+            // The mixer needs one source pixel on all sides. Area samples
+            // are monotone, but validate the span including partial tiles.
+            int tile = 0;
+            p.reserved[2] = mixer_id == 0 ? 0 : s.mixer_id == mixer_id ? 2 : 1;
+            if ((grade->flags & 1024) && p.reserved[2] != 2) {
+                tile = int(28LL * dw / grid.width);
+                if (tile < 1 || tile > 30 || s.preview.maxTotalThreadsPerThreadgroup < 512)
+                    throw resource_unavailable("Preview tile not supported");
+                for (int x = 0; x < dw; x += tile) {
+                    int last = std::min(x+tile, dw)-1;
+                    if (xm[3*last] + xm[3*last+2] - xm[3*x] > 30)
+                        throw resource_unavailable("Preview taps exceed tile");
+                }
+            }
+            p.reserved[1] = tile;
             [encoder setComputePipelineState:s.preview];
             [encoder setBuffer:s.buffers[0] offset:0 atIndex:0];
             [encoder setBuffer:s.buffers[7] offset:0 atIndex:1];
@@ -271,12 +302,16 @@ static int grade_preview(void* session, const float* input, const uint8_t* fill,
             [encoder setBuffer:s.buffers[negative_count ? 10 : 7] offset:0 atIndex:9];
             [encoder setBytes:negative_grade length:13*sizeof(float) atIndex:10];
             [encoder setBytes:&grid length:sizeof(grid) atIndex:11];
-            [encoder dispatchThreadgroups:MTLSizeMake((dw+15)/16,(grid.height+15)/16,1)
+            [encoder setBuffer:s.buffers[mixer_id ? 11 : 9] offset:0 atIndex:12];
+            if (tile) [encoder dispatchThreadgroups:MTLSizeMake((dw+tile-1)/tile,(grid.height+13)/14,1)
+                threadsPerThreadgroup:MTLSizeMake(32,16,1)];
+            else [encoder dispatchThreadgroups:MTLSizeMake((dw+15)/16,(grid.height+15)/16,1)
                 threadsPerThreadgroup:MTLSizeMake(16,16,1)];
             [encoder endEncoding];
             p.sw = dw; p.dh = dh; p.vertical = 1; p.reserved[0] = 1;
             s.encode(command,s.resize,p,1,7,5,6,2);
             s.read(command,output,size_t(dw)*dh*3,2,true);
+            s.mixer_id = mixer_id;
             return 0;
         } catch (const resource_unavailable& e) { s.clear_buffers(); set_error(error,error_size,e.what()); return 2; }
         catch (const std::bad_alloc& e) { s.clear_buffers(); set_error(error,error_size,e.what()); return 2; }
@@ -303,12 +338,16 @@ OR_GPU int or_gpu_negative_preview(void* session, const float* input, const uint
         transfers,curves,4*256,grade,negative,size_t(negative_count),negative_grade,*grid,error,error_size);
 }
 
-OR_GPU int or_gpu_hsl_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
+OR_GPU int or_gpu_mixer_preview(void* session, const float* input, const uint8_t* fill, uint64_t source_id,
     int sw, int sh, float* output, int dw, int dh,
     const int* xm, const float* xw, int xcount, const int* ym, const float* yw, int ycount,
-    const float* transfers, const float* curves, const PreviewGrade* grade,
+    const float* transfers, const float* curves, int curve_count, uint64_t mixer_id, const PreviewGrade* grade,
     const float* negative, int negative_count, const float* negative_grade, const PreviewGrid* grid,
     char* error, int error_size) {
+    if (!(grade->flags & 1024) || curve_count != 4*256+3*33*33*33) {
+        set_error(error,error_size,"Unexpected mixer table length");
+        return 1;
+    }
     return grade_preview(session,input,fill,source_id,sw,sh,output,dw,dh,xm,xw,xcount,ym,yw,ycount,
-        transfers,curves,4*256+3*361,grade,negative,size_t(negative_count),negative_grade,*grid,error,error_size);
+        transfers,curves,curve_count,grade,negative,size_t(negative_count),negative_grade,*grid,error,error_size,mixer_id);
 }

@@ -11,7 +11,7 @@
 struct resource_unavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
-using BufferPlan = std::array<size_t, 11>; // device buffers, including optional readback
+using BufferPlan = std::array<size_t, 12>; // device buffers, including optional readback and mixer input
 
 inline size_t plan_bytes(const BufferPlan& plan, size_t max_buffer, size_t budget) {
     // Kernels address float elements with signed 32-bit indices on both APIs.
@@ -245,63 +245,92 @@ float3 preview_tone(float3 rgb, const device float* curves, constant PreviewGrad
     return rgb;
 }
 
-float preview_hsl_amount(float value, float amount) {
-    return clamp(value + (amount >= 0.0f ? 1.0f - value : value) * amount, 0.0f, 1.0f);
-}
-
-// HslMixer.Apply after SDR normalization, before decoding for resampling.
-// The host supplies the same per-degree table used in the CPU renderer.
+// Same tetrahedra, weights and signed deltas as HslMixer.Lookup.
+// All perceptual conversion and gamut handling are baked by the host.
 float3 preview_hsl(float3 rgb, const device packed_float3* table) {
-    float low = min(rgb.r, min(rgb.g, rgb.b));
-    float high = max(rgb.r, max(rgb.g, rgb.b));
-    float chroma = high - low;
-    if (!(chroma > 1e-6f) || !isfinite(chroma)) return rgb;
-
-    float hue = high == rgb.r ? precise::divide(rgb.g - rgb.b, chroma)
-        : high == rgb.g ? precise::divide(rgb.b - rgb.r, chroma) + 2.0f
-        : precise::divide(rgb.r - rgb.g, chroma) + 4.0f;
-    if (hue < 0.0f) hue += 6.0f;
-    float degrees = min(hue * 60.0f, 360.0f);
-    int index = min(int(degrees), 359);
-    float3 adjustment = float3(table[index]);
-    adjustment += (float3(table[index+1]) - adjustment) * (degrees - float(index));
-    if (all(adjustment == 0.0f)) return rgb;
-
-    float lightness = (high + low) * 0.5f;
-    float saturation = clamp(precise::divide(chroma, max(1.0f - abs(2.0f * lightness - 1.0f), 1e-6f)), 0.0f, 1.0f);
-    float strength = clamp(precise::divide(chroma, 0.025f), 0.0f, 1.0f);
-    strength *= strength * (3.0f - 2.0f * strength);
-    hue += adjustment.r * 0.5f * strength;
-    if (hue < 0.0f) hue += 6.0f;
-    if (hue >= 6.0f) hue -= 6.0f;
-    saturation = preview_hsl_amount(saturation, adjustment.g * strength);
-    lightness = preview_hsl_amount(lightness, adjustment.b * strength);
-
-    float c = (1.0f - abs(2.0f * lightness - 1.0f)) * saturation;
-    float x = c * (1.0f - abs((hue - 2.0f * floor(hue * 0.5f)) - 1.0f));
-    float3 color;
-    switch (int(hue)) {
-        case 0: color = float3(c,x,0); break;
-        case 1: color = float3(x,c,0); break;
-        case 2: color = float3(0,c,x); break;
-        case 3: color = float3(0,x,c); break;
-        case 4: color = float3(x,0,c); break;
-        default: color = float3(c,0,x); break;
-    }
-    return color + (lightness - c * 0.5f);
+    const int side = 33, diagonal = 1 + side + side*side;
+    float3 p = clamp(rgb, 0.0f, 1.0f) * 32.0f;
+    int3 cell = min(int3(p), int3(31));
+    int origin = cell.x + side*cell.y + side*side*cell.z;
+    float3 f = p - float3(cell);
+    int3 stride(1, side, side*side);
+    if (f.x < f.y) { f.xy = f.yx; stride.xy = stride.yx; }
+    if (f.y < f.z) { f.yz = f.zy; stride.yz = stride.zy; }
+    if (f.x < f.y) { f.xy = f.yx; stride.xy = stride.yx; }
+    float3 delta = float3(table[origin]) * (1.0f - f.x)
+                 + float3(table[origin + stride.x]) * (f.x - f.y)
+                 + float3(table[origin + diagonal - stride.z]) * (f.y - f.z)
+                 + float3(table[origin + diagonal]) * f.z;
+    return delta;
 }
 
-// Grade and decode while accumulating horizontal taps. Only the horizontal
-// linear-light intermediate is written to device memory.
+float3 preview_sample(int pixel, const device float* input, const device float* transfers,
+    const device float* curves, const device uchar* fill, constant PreviewGrade& grade,
+    const device float* negative, constant float* negative_grade) {
+    if ((grade.flags & 64) && fill[pixel]) return float3(1.0f);
+    int i = pixel*3;
+    float3 rgb(input[i],input[i+1],input[i+2]);
+    if (grade.flags & 128) rgb = negative_display(rgb, negative, transfers, negative_grade, grade);
+    return preview_tone(rgb, curves, grade);
+}
+
+float3 preview_linear(float3 rgb, const device float* transfers) {
+    return float3(transfers[srgb_index(rgb.r)], transfers[srgb_index(rgb.g)], transfers[srgb_index(rgb.b)]);
+}
+
+float3 row_sum(const threadgroup float3* center) {
+    return center[-1] + center[0] + center[1];
+}
+
+// Grade each source sample once per tile and share boundary taps. Keep the
+// original accumulation order, without writing a full resolution intermediate.
 kernel void preview_horizontal(const device float* input [[buffer(0)]],
     const device float* transfers [[buffer(1)]], const device float* weights [[buffer(2)]],
     const device int* metadata [[buffer(3)]], device float* output [[buffer(4)]],
     constant Params& p [[buffer(5)]], const device float* curves [[buffer(6)]],
     const device uchar* fill [[buffer(7)]], constant PreviewGrade& grade [[buffer(8)]],
     const device float* negative [[buffer(9)]], constant float* negative_grade [[buffer(10)]],
-    constant PreviewGrid& grid [[buffer(11)]],
-    uint2 tid [[thread_position_in_grid]]) {
+    constant PreviewGrid& grid [[buffer(11)]], device float4* mixer [[buffer(12)]],
+    uint2 tid [[thread_position_in_grid]], uint2 local [[thread_position_in_threadgroup]],
+    uint2 group [[threadgroup_position_in_grid]]) {
+    threadgroup float3 tile[32*16];
     int x = int(tid.x), y = int(tid.y);
+    int tileWidth = p.reserved[1], first = 0, row = 0;
+    if (tileWidth > 0) {
+        // Interior 30 x 14, surrounded by one unedited pixel. All lanes
+        // participate in the barriers, including out-of-frame halo lanes.
+        int left = int(group.x) * tileWidth;
+        int right = min(left + tileWidth, p.dw) - 1;
+        first = metadata[left*3];
+        int sx = first + int(local.x) - 1;
+        y = int(group.y)*14 + int(local.y) - 1;
+        row = int(local.y)*32;
+        int idx = row + int(local.x);
+        bool valid = sx >= 0 && sx < grid.width && y >= 0 && y < grid.height;
+        int pixel = grid.origin + y*grid.step_y + sx*grid.step_x;
+        float3 rgb = valid ? preview_sample(pixel,input,transfers,curves,fill,grade,negative,negative_grade) : float3(0);
+        tile[idx] = rgb;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float3 linear(0);
+        if (valid && local.x > 0 && local.x < 31 && local.y > 0 && local.y < 15) {
+            float3 sum = row_sum(tile+idx-32) + row_sum(tile+idx) + row_sum(tile+idx+32) - rgb;
+            float a = rgb.r - rgb.g, b = rgb.b - rgb.g;
+            float projection = a*(sum.r-sum.g) + b*(sum.b-sum.g);
+            float support = clamp((precise::divide(projection,max(a*a+b*b,1e-6f)) - 0.75f)*0.8f,0.0f,1.0f);
+            if (grid.width == 1 && grid.height == 1) support = 1.0f;
+            // Adjacent tiles can share a boundary tap. Exactly one writes it.
+            if (p.reserved[2] == 1 && (right + 1 == p.dw || sx < metadata[(right+1)*3]))
+                mixer[y*grid.width+sx] = float4(rgb, support);
+            float3 delta = preview_hsl(rgb, reinterpret_cast<const device packed_float3*>(curves + 4*256));
+            linear = preview_linear(rgb + delta * support, transfers);
+        }
+        // All neighborhood reads must finish before recycling the tile.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        tile[idx] = linear;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        x = left + int(local.x);
+        if (x > right || local.y == 0 || local.y == 15) return;
+    }
     if (x >= p.dw || y >= p.dh) return;
     int start = metadata[x*3], offset = metadata[x*3+1], count = metadata[x*3+2];
     float3 sum(0.0f);
@@ -309,15 +338,13 @@ kernel void preview_horizontal(const device float* input [[buffer(0)]],
         float w = weights[offset+t];
         if (w == 0.0f) continue;
         int pixel = grid.origin + y*grid.step_y + (start+t)*grid.step_x;
-        float3 linear(1.0f);
-        if (!(grade.flags & 64) || !fill[pixel]) {
-            int i = pixel*3;
-            float3 rgb(input[i],input[i+1],input[i+2]);
-            if (grade.flags & 128) rgb = negative_display(rgb, negative, transfers, negative_grade, grade);
-            rgb = preview_tone(rgb, curves, grade);
-            if (grade.flags & 1024) rgb = preview_hsl(rgb, reinterpret_cast<const device packed_float3*>(curves + 4*256));
-            linear = float3(transfers[srgb_index(rgb.r)], transfers[srgb_index(rgb.g)], transfers[srgb_index(rgb.b)]);
-        }
+        float3 linear;
+        if (p.reserved[2] == 2) {
+            float4 cached = mixer[y*grid.width+start+t];
+            float3 delta = preview_hsl(cached.rgb, reinterpret_cast<const device packed_float3*>(curves + 4*256));
+            linear = preview_linear(cached.rgb + delta * cached.a, transfers);
+        } else if (tileWidth > 0) linear = tile[row+1+start+t-first];
+        else linear = preview_linear(preview_sample(pixel,input,transfers,curves,fill,grade,negative,negative_grade),transfers);
         sum += linear*w;
     }
     int dst = (y*p.dw+x)*3;

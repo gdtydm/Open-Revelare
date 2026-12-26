@@ -461,10 +461,10 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
             parameters.Hsl = parameters.Hsl.With(band, new(sign * .91, -sign * .75, sign * .83));
         }
         const int curveLength = Stage2CurveLut.Size * 4;
-        var tables = new float[curveLength + HslMixer.HueSampleCount * 3];
-        HslMixer.WritePreviewTable(parameters.Hsl, tables.AsSpan(curveLength));
+        var tables = new float[curveLength + HslMixer.TableLength];
+        HslMixer.WritePreviewTable(parameters.Hsl, parameters.ResolvedOutputSpace, tables.AsSpan(curveLength));
         var graded = new ImageBuffer(sw, sh, (float[])source.Data.Clone());
-        HslMixer.Apply(graded.Data, parameters);
+        HslMixer.Apply(graded.Data, parameters, width: sw);
         Srgb.ApplyInverseInPlace(graded.Data);
         float[] reference = Resample.ResizeOnCpu(graded, dw, dh);
         Srgb.ApplyForwardInPlace(reference);
@@ -484,8 +484,45 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
         return _hslCheckFailure;
     }
 
+    // The resampling footprint only depends on the source grid and output
+    // dimensions. Keep one pair on this serialized session during a drag.
+    private sealed record PreviewTaps(int Sw, int Sh, int Dw, int Dh,
+        int[] Xm, float[] Xw, int[] Ym, float[] Yw);
+    private PreviewTaps? _previewTaps;
+
+    // The optional resident mixer input depends on every upstream value,
+    // including crop/rotation, the exact curves, matrix and density tables.
+    // Never key a cached color transform by a hash alone.
+    private sealed record MixerInput(ulong Source, MetalPreviewGrid Grid, MetalPreviewGrade Grade,
+        float[] Curves, float[]? NegativeTables, float[]? NegativeGrade);
+    private MixerInput? _mixerInput;
+    private ulong _mixerId;
+
+    private ulong MixerId(MetalPreviewGrid grid, MetalPreviewGrade grade, float[] curves,
+        float[]? negativeTables, float[]? negativeGrade)
+    {
+        long bytes = 16L * grid.Width * grid.Height;
+        if (bytes > (512L << 20) || !PhysicalMemory.TryGetAvailableBytes(out long free)
+            || free < (2L << 30) + 2 * bytes)
+        {
+            _mixerInput = null;
+            return 0;
+        }
+        var prefix = curves.AsSpan(0, Stage2CurveLut.Size * 4);
+        if (_mixerInput is not { } last || last.Source != _previewId || grid != last.Grid || grade != last.Grade
+            || !prefix.SequenceEqual(last.Curves) || !negativeTables.AsSpan().SequenceEqual(last.NegativeTables)
+            || !negativeGrade.AsSpan().SequenceEqual(last.NegativeGrade))
+        {
+            _mixerInput = new(_previewId, grid, grade, prefix.ToArray(), negativeTables, negativeGrade);
+            _mixerId++;
+        }
+        return _mixerId;
+    }
+
     internal void ReleasePreview()
     {
+        _mixerInput = null;
+        _previewTaps = null;
         _previewPixels = null;
         _previewMask = null;
         if (!OperatingSystem.IsMacOS()) return;
@@ -497,8 +534,14 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
         float[] curves, MetalPreviewGrade grade, float[]? negativeTables = null, float[]? negativeGrade = null,
         MetalPreviewGrid? grid = null)
     {
-        var (xm, xw) = PackTaps(Resample.AxisTaps(grid?.Width ?? source.Width, width));
-        var (ym, yw) = PackTaps(Resample.AxisTaps(grid?.Height ?? source.Height, height));
+        int sw = grid?.Width ?? source.Width, sh = grid?.Height ?? source.Height;
+        if (_previewTaps is not { } taps || (taps.Sw, taps.Sh, taps.Dw, taps.Dh) != (sw, sh, width, height))
+        {
+            var x = PackTaps(Resample.AxisTaps(sw, width));
+            var y = PackTaps(Resample.AxisTaps(sh, height));
+            _previewTaps = taps = new(sw, sh, width, height, x.Metadata, x.Weights, y.Metadata, y.Weights);
+        }
+        var (_, _, _, _, xm, xw, ym, yw) = taps;
         var result = new float[checked(width * height * 3)];
         if (!reuseInput || _previewPixels is null || !_previewPixels.TryGetTarget(out var pixels)
             || !ReferenceEquals(pixels, source.Data) || !ReferenceEquals(fill, _previewMask))
@@ -515,9 +558,10 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
             if (grade.HasHsl)
             {
                 var hslGrid = grid ?? new MetalPreviewGrid(source.Width, source.Height, 0, 1, source.Width);
-                status = Native.or_gpu_hsl_preview(this, source.Data, (IntPtr)mask, _previewId, source.Width, source.Height,
+                ulong mixerId = reuseInput ? MixerId(hslGrid, grade, curves, negativeTables, negativeGrade) : 0;
+                status = Native.or_gpu_mixer_preview(this, source.Data, (IntPtr)mask, _previewId, source.Width, source.Height,
                     result, width, height, xm, xw, xw.Length, ym, yw, yw.Length, PreviewTransfers.Value, curves,
-                    in grade, negativeTables, negativeTables?.Length ?? 0, negativeGrade ?? EmptyNegativeGrade, in hslGrid,
+                    curves.Length, mixerId, in grade, negativeTables, negativeTables?.Length ?? 0, negativeGrade ?? EmptyNegativeGrade, in hslGrid,
                     error, error.Capacity);
             }
             else status = grid is { } negativeGrid
@@ -663,10 +707,10 @@ internal sealed class GpuComputeSession : SafeHandleZeroOrMinusOneIsInvalid
             float[] curves, in MetalPreviewGrade grade, float[] tables, int tableCount, float[] negativeGrade, in MetalPreviewGrid grid,
             [Out] StringBuilder error, int size);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int or_gpu_hsl_preview(GpuComputeSession session, float[] input, IntPtr fill,
+        internal static extern int or_gpu_mixer_preview(GpuComputeSession session, float[] input, IntPtr fill,
             ulong sourceId, int sw, int sh, [Out] float[] output, int dw, int dh,
             int[] xm, float[] xw, int xcount, int[] ym, float[] yw, int ycount, float[] transfers,
-            float[] curves, in MetalPreviewGrade grade, float[]? tables, int tableCount, float[] negativeGrade, in MetalPreviewGrid grid,
+            float[] curves, int curveCount, ulong mixerId, in MetalPreviewGrade grade, float[]? tables, int tableCount, float[] negativeGrade, in MetalPreviewGrid grid,
             [Out] StringBuilder error, int size);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int or_gpu_resize_sharpen(GpuComputeSession session, float[] input, int sw, int sh,

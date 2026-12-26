@@ -53,6 +53,9 @@ internal static class PreviewParametersKey
     internal static string CreateFilm(FrameParams parameters) => Create(parameters, DownstreamProperties);
 
     internal static string CreateNegative(FrameParams parameters) => Create(parameters, AfterNegativePreparation);
+    private static readonly HashSet<string> MixerOnly = [nameof(FrameParams.Hsl)];
+    internal static string CreateBeforeMixer(FrameParams parameters) => Create(parameters, MixerOnly);
+
     internal static string CreateBeforeCurves(FrameParams parameters) => Create(parameters, FromCurves);
 
     private static string Create(FrameParams parameters, HashSet<string>? excluded)

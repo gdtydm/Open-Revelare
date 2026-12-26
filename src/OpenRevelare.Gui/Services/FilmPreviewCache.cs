@@ -13,7 +13,10 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
     private sealed record NegativeStage(WeakReference<WorkingFrame> Source, SourceStamp? Stamp,
         string Parameters, PreparedNegativeFrame Frame);
     private sealed record CurveStage(PreparedFilmFrame Film, string Parameters, IColorManagementEngine Engine, CubeLut? Lut,
-        PreparedCurveFrame? Frame = null);
+        PreparedCurveFrame? Frame = null, HslMixer.Prepared? Mixer = null)
+    {
+        public long ResidentBytes => Mixer?.ResidentBytes ?? Frame?.ResidentBytes ?? 0;
+    }
     private NegativeStage? _negativeStage;
     private CurveStage? _curveStage;
     private readonly object _gate = new();
@@ -27,7 +30,7 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
         }
     }
     private long ResidentBytesLocked() => _entries.Sum(e => e.Film.ResidentBytes)
-        + (_negativeStage?.Frame.ResidentBytes ?? 0) + (_curveStage?.Frame?.ResidentBytes ?? 0);
+        + (_negativeStage?.Frame.ResidentBytes ?? 0) + (_curveStage?.ResidentBytes ?? 0);
 
     internal long Preparations => Interlocked.Read(ref _preparations);
     internal long Hits => Interlocked.Read(ref _hits);
@@ -161,10 +164,11 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             Interlocked.Increment(ref _hits);
         }
         ct.ThrowIfCancellationRequested();
-        var curves = GetPreparedCurves(film, parameters, version, cmm, generation, ct);
-        RenderedFrame? rendered = null;
+        var stage = GetPreparedCurves(film, parameters, version, cmm, generation, ct);
+        var curves = stage?.Frame;
+        RenderedFrame? rendered = stage?.Mixer?.Render(parameters);
         bool reuseInput = curves is not null;
-        if (allowCurveMetal && previewEdge > 0 && version == ColorPipelineVersion.ManagedV2
+        if (rendered is null && allowCurveMetal && previewEdge > 0 && version == ColorPipelineVersion.ManagedV2
             && Pipeline.CanTryManagedMetalPreview(film, parameters, previewEdge, reuseInput))
         {
             curves ??= Pipeline.PrepareManagedCurves(film, parameters, cmm);
@@ -219,17 +223,27 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
         return prepared;
     }
 
-    private PreparedCurveFrame? GetPreparedCurves(PreparedFilmFrame film, FrameParams p, ColorPipelineVersion version,
+    private CurveStage? GetPreparedCurves(PreparedFilmFrame film, FrameParams p, ColorPipelineVersion version,
         IColorManagementEngine cmm, long generation, CancellationToken ct)
     {
         if (editByteLimit <= 0 || film.ResidentBytes > editByteLimit
             || version != ColorPipelineVersion.ManagedV2 || p.OutputIntent == OutputIntent.None) return null;
-        string key = PreviewParametersKey.CreateBeforeCurves(p);
+        // Reuse the curve slot, never keep a second full-size preparation.
+        bool canMix = !p.ResolvedOutputTarget.IsExtended
+            && (GpuAcceleration.Mode == GpuAccelerationMode.Off || !OperatingSystem.IsMacOS())
+            && film.ResidentBytes / 12 * 16 <= editByteLimit;
+        bool mixer = canMix && p.HasHslAdjustments;
+        string key = mixer ? PreviewParametersKey.CreateBeforeMixer(p) : PreviewParametersKey.CreateBeforeCurves(p);
         CubeLut? lut = PrintLuts.Resolve(p.PrintLut);
         CurveStage current;
         lock (_gate)
         {
             if (generation != _generation || !HasEditMemory()) return null;
+            // Passing through zero during a drag must not evict the preparation.
+            if (!mixer && canMix && _curveStage is { Mixer: not null } cached
+                && ReferenceEquals(cached.Film, film) && ReferenceEquals(cached.Engine, cmm)
+                && ReferenceEquals(cached.Lut, lut) && cached.Parameters == PreviewParametersKey.CreateBeforeMixer(p))
+                return cached;
             if (_curveStage is not { } previous || !ReferenceEquals(previous.Film, film)
                 || previous.Parameters != key || !ReferenceEquals(previous.Engine, cmm) || !ReferenceEquals(previous.Lut, lut))
             {
@@ -238,16 +252,24 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
                 _curveStage = new(film, key, cmm, lut);
                 return null;
             }
-            if (previous.Frame is not null)
+            if (previous.Frame is not null || previous.Mixer is not null)
             {
                 RenderTrace.Count("preview.curves.hit");
-                return previous.Frame;
+                return previous;
             }
             current = previous;
         }
 
         RenderTrace.Count("preview.curves.prepare");
-        PreparedCurveFrame prepared = Pipeline.PrepareManagedCurves(film, p, cmm);
+        CurveStage prepared;
+        if (mixer)
+        {
+            FrameParams before = p.Clone();
+            before.Hsl = default;
+            var input = Pipeline.RenderPreparedFilm(film, before, version, cmm);
+            prepared = current with { Mixer = new HslMixer.Prepared(input, p.ResolvedOutputSpace) };
+        }
+        else prepared = current with { Frame = Pipeline.PrepareManagedCurves(film, p, cmm) };
         ct.ThrowIfCancellationRequested();
         PrintLuts.RequireCurrent(p.PrintLut);
         lock (_gate)
@@ -256,7 +278,7 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             {
                 if ((_negativeStage?.Frame.ResidentBytes ?? 0) + prepared.ResidentBytes > editByteLimit)
                     _negativeStage = null;
-                _curveStage = current with { Frame = prepared };
+                _curveStage = prepared;
             }
         }
         return prepared;
@@ -269,7 +291,7 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
             long used = ResidentBytesLocked();
             if (used <= bytes) return;
             _generation++;
-            used -= _curveStage?.Frame?.ResidentBytes ?? 0;
+            used -= _curveStage?.ResidentBytes ?? 0;
             _curveStage = null;
             while (_entries.Count > 0 && used > bytes)
             {

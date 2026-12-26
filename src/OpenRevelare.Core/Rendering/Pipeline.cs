@@ -322,7 +322,7 @@ public static class Pipeline
             else
             {
                 FrameParams collapsed = Monochrome.Collapse(cal);
-                Stage2.ApplyChain(pixels.Data, collapsed, collapsed.ResolvedOutputSpace, encodeExit: true);
+                Stage2.ApplyChain(pixels.Data, collapsed, collapsed.ResolvedOutputSpace, encodeExit: true, width: pixels.Width);
                 if (prepared.Fill is not null) Sprocket.ApplyMask(pixels.Data, prepared.Fill);
             }
         }
@@ -348,7 +348,8 @@ public static class Pipeline
         if (cal.IsPositiveFilm || cal.Rotation != 0 || cal.OutputIntent == OutputIntent.None
             || RegionRender.MetalPreviewGridFor(input, cal) is not { } grid) return null;
 
-        var (rect, realised) = RegionRender.Realise(input.Width, input.Height, cal, roi);
+        var (requested, realised) = RegionRender.Realise(input.Width, input.Height, cal, roi);
+        var rect = RegionRender.MixerBounds(input.Width, input.Height, cal, requested);
         int width = rect.X1 - rect.X0, height = rect.Y1 - rect.Y0;
         if ((long)width * height > RegionRender.MaxSourcePixels) return null;
         ct.ThrowIfCancellationRequested();
@@ -378,6 +379,7 @@ public static class Pipeline
         if (fill is not null) Sprocket.ApplyMask(patch.Data, fill);
         ct.ThrowIfCancellationRequested();
         FinishManaged(patch, fill, cal, colorManagement);
+        patch = RegionRender.TrimMixerBorder(patch, rect, requested);
         return new(DescribeRenderedPixels(patch, cal, ColorPipelineVersion.ManagedV2), realised);
     }
 
@@ -518,7 +520,7 @@ public static class Pipeline
         Stage2Luma luma = Stage2Luma.For(space);
         const int curveLength = Stage2CurveLut.Size * 4;
         bool hsl = cal.HasHslAdjustments;
-        curves = new float[curveLength + (hsl ? HslMixer.HueSampleCount * 3 : 0)];
+        curves = new float[curveLength + (hsl ? HslMixer.TableLength : 0)];
         flags |= (plan.PreserveHue ? 16 : 0) | (plan.DoSaturation ? 32 : 0) | (fill ? 64 : 0);
         float[]?[] tables = [plan.LutM, plan.LutR, plan.LutG, plan.LutB];
         for (int i = 0; i < tables.Length; i++)
@@ -530,7 +532,7 @@ public static class Pipeline
         if (hsl)
         {
             flags |= MetalPreviewGrade.HslFlag;
-            HslMixer.WritePreviewTable(cal.Hsl, curves.AsSpan(curveLength));
+            HslMixer.WritePreviewTable(cal.Hsl, space, curves.AsSpan(curveLength));
         }
         grade = new MetalPreviewGrade(flags, luma.R, luma.G, luma.B, plan.SaturationFactor);
         return float.IsFinite(plan.SaturationFactor) && Array.TrueForAll(curves, float.IsFinite);
@@ -561,16 +563,16 @@ public static class Pipeline
     {
         if (target.IsExtended)
         {
-            Stage2.ApplyManagedToExtendedTarget(pixels.Data, cal, target.HighlightHeadroom);
+            Stage2.ApplyManagedToExtendedTarget(pixels.Data, cal, target.HighlightHeadroom, pixels.Width);
             HighlightRolloff.BoundAbove(pixels.Data, target.HighlightHeadroom);
         }
         else if (curvesPrepared)
         {
-            Stage2.ApplyPreparedManagedSdrCurves(pixels.Data, cal, target.Space);
+            Stage2.ApplyPreparedManagedSdrCurves(pixels.Data, cal, target.Space, pixels.Width, fill);
         }
         else
         {
-            Stage2.ApplyManagedAfterTargetEncoding(pixels.Data, cal, target.Space);
+            Stage2.ApplyManagedAfterTargetEncoding(pixels.Data, cal, target.Space, pixels.Width, fill);
         }
         // Geometry and negative-mask fill are layout white; slides never create a brightness mask.
         if (fill is not null) Sprocket.ApplyMask(pixels.Data, fill);
@@ -646,7 +648,7 @@ public static class Pipeline
         //    contrast → hi/sh → curves → saturation IN that space, as one fused pass.
         //    The result is display-encoded in cal.ResolvedOutputSpace — which is what both
         //    the preview and the exported file use, so the two agree by construction.
-        Stage2.ApplyChain(result.Data, cal, cal.ResolvedOutputSpace, encodeExit: true);
+        Stage2.ApplyChain(result.Data, cal, cal.ResolvedOutputSpace, encodeExit: true, width: result.Width);
         if (fill is not null) Sprocket.ApplyMask(result.Data, fill);
         return result;
     }

@@ -76,7 +76,8 @@ public sealed class PhotoPreviewParityTests
         var p = new FrameParams
         {
             OutputSpace = space, ExposureEv = .15, DisplayReferredStage2 = true,
-            Hsl = default(HslSettings).With(HslBand.Red, new HslAdjustment(.4, 0, 0)),
+            Hsl = default(HslSettings).With(HslBand.Red, new HslAdjustment(.4, .12, .45))
+                .With(HslBand.Aqua, new(-.25, -.15, -.2)),
         };
         const ColorPipelineVersion version = ColorPipelineVersion.ManagedV2;
         using var vm = new MainViewModel(() => 4L << 30);

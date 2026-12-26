@@ -11,7 +11,8 @@ namespace OpenRevelare.Core;
 /// scene-linear working space. The output space is therefore threaded in rather than assumed —
 /// luminance weights and the exit curve both come from it.
 ///
-/// ONE FUSED PASS, not seven. Every op here is pointwise — none of them reads a
+/// The tone chain is fused. The subsequent HSL pass alone needs a spatial neighborhood.
+/// Every operation in the tone chain is pointwise — none of them reads a
 /// neighbouring pixel — so running them as seven separate <c>Parallel.For</c> sweeps was
 /// seven full round-trips through the frame for arithmetic that could ride along in one.
 /// At 24 MP each sweep moves 288 MB, so the chain was pushing ~4 GB through memory to do
@@ -51,8 +52,9 @@ public static class Stage2
     /// step. It rides along here rather than as its own sweep for the same reason the seven ops do
     /// — it is pointwise, and a separate pass over a 24 MP frame is another 288 MB of traffic for
     /// one table lookup per sample. Note this still runs when every op above is disabled.</param>
+    /// <param name="width">Displayed row width for HSL. Zero denotes independent swatches.</param>
     public static void ApplyChain(float[] d, FrameParams cal, ColorSpaceDef output,
-                                  bool encodeExit = false)
+                                  bool encodeExit = false, int width = 0)
     {
         // This route is frozen for legacy projects. In particular, its display-referred wrapper
         // historically fed already encoded values back through the old curve companding path.
@@ -63,7 +65,7 @@ public static class Stage2
         else
             ApplyOperationChain(d, cal, output, encodeExit, curvesAlreadyEncoded: false,
                 preserveColourHeadroom: false);
-        HslMixer.Apply(d, cal);
+        HslMixer.Apply(d, cal, width: width);
     }
 
     /// <param name="rangeTop">The encoded value the RANGE-DEFINED ops span up to: 1 on an SDR
@@ -398,7 +400,7 @@ public static class Stage2
     /// </summary>
     /// <param name="headroom">The target's highlight headroom in units of diffuse white — the
     /// top of the range the perceptual ops are defined against.</param>
-    internal static void ApplyManagedToExtendedTarget(float[] d, FrameParams cal, float headroom)
+    internal static void ApplyManagedToExtendedTarget(float[] d, FrameParams cal, float headroom, int width = 0)
     {
         ArgumentNullException.ThrowIfNull(d);
         ArgumentNullException.ThrowIfNull(cal);
@@ -454,7 +456,7 @@ public static class Stage2
             curvesAlreadyEncoded: true,
             rangeTop: rangeTop,
             preserveColourHeadroom: true);
-        HslMixer.Apply(d, cal, rangeTop);
+        HslMixer.Apply(d, cal, rangeTop, width);
 
         ParallelSweep.Over(d.Length, (from, to) =>
         {
@@ -473,7 +475,7 @@ public static class Stage2
     internal static void ApplyManagedAfterTargetEncoding(
         float[] d,
         FrameParams cal,
-        ColorSpaceDef output)
+        ColorSpaceDef output, int width = 0, bool[]? fill = null)
     {
         ArgumentNullException.ThrowIfNull(d);
         ArgumentNullException.ThrowIfNull(cal);
@@ -481,7 +483,8 @@ public static class Stage2
         ApplyManagedSdrLightScaling(d, cal, output);
         ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: true, includeCurvesAndSaturation: true);
         NormalizeManagedSdr(d);
-        HslMixer.Apply(d, cal);
+        if (cal.HasHslAdjustments && fill is not null) Sprocket.ApplyMask(d, fill);
+        HslMixer.Apply(d, cal, width: width);
     }
 
     internal static void PrepareManagedSdrCurves(float[] d, FrameParams cal, ColorSpaceDef output)
@@ -490,11 +493,12 @@ public static class Stage2
         ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: true, includeCurvesAndSaturation: false);
     }
 
-    internal static void ApplyPreparedManagedSdrCurves(float[] d, FrameParams cal, ColorSpaceDef output)
+    internal static void ApplyPreparedManagedSdrCurves(float[] d, FrameParams cal, ColorSpaceDef output, int width = 0, bool[]? fill = null)
     {
         ApplyManagedSdrPerceptual(d, cal, output, includeBeforeCurves: false, includeCurvesAndSaturation: true);
         NormalizeManagedSdr(d);
-        HslMixer.Apply(d, cal);
+        if (cal.HasHslAdjustments && fill is not null) Sprocket.ApplyMask(d, fill);
+        HslMixer.Apply(d, cal, width: width);
     }
 
     private static void ApplyManagedSdrLightScaling(float[] d, FrameParams cal, ColorSpaceDef output)

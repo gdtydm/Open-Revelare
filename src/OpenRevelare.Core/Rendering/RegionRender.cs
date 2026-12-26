@@ -84,7 +84,7 @@ public static class RegionRender
         int srcW, int srcH, FrameParams cal, Roi roi)
     {
         var (rect, _) = Realise(srcW, srcH, cal, roi);
-        return SourceBounds(srcW, srcH, cal, rect);
+        return SourceBounds(srcW, srcH, cal, MixerBounds(srcW, srcH, cal, rect));
     }
 
     /// <summary>
@@ -220,13 +220,15 @@ public static class RegionRender
     private static (ImageBuffer Image, Roi Realised) RenderFromSlice(
         ImageBuffer source, int sourceX0, int sourceY0, int frameW, int frameH,
         FrameParams cal, Roi roi, bool negative, double[]? negativeWb,
-        bool trackFill, out bool[]? fill)
+        bool trackFill, out bool[]? fill, bool keepMixerBorder = false)
     {
         fill = null;
         // Same collapse as Pipeline.ProcessFrame, for the same reason: the patch must predict the
         // frame it sits on top of. A colour roll is handed back untouched.
         cal = Monochrome.Collapse(cal);
-        var (rect, realised) = Realise(frameW, frameH, cal, roi);
+        var (requested, realised) = Realise(frameW, frameH, cal, roi);
+        var rect = negative || (!keepMixerBorder && cal.OutputIntent == OutputIntent.None)
+            ? requested : MixerBounds(frameW, frameH, cal, requested);
         var b = SourceBounds(frameW, frameH, cal, rect);
 
         // Narrow the caller's slice to exactly what is needed. Costs one copy and keeps every
@@ -334,11 +336,12 @@ public static class RegionRender
             fill = outFill;
         }
 
-        // ── Step 4 + Stage 2 (pointwise; no region dependence) ───────────────────
+        // Retain the one-pixel mixer border until the final color pass.
         if (cal.OutputIntent == OutputIntent.Basic)
         {
-            Stage2.ApplyChain(outImg.Data, cal, cal.ResolvedOutputSpace, encodeExit: true);
+            Stage2.ApplyChain(outImg.Data, cal, cal.ResolvedOutputSpace, encodeExit: true, width: outImg.Width);
             if (fill is not null) Sprocket.ApplyMask(outImg.Data, fill);
+            outImg = TrimMixerBorder(outImg, rect, requested);
         }
         return (outImg, realised);
     }
@@ -487,7 +490,7 @@ public static class RegionRender
         OutputTarget target = cal.ResolvedOutputTarget;
         var (pixels, realised) = RenderFromSlice(
             source, sourceX0, sourceY0, frameW, frameH, scene, roi,
-            negative: false, negativeWb: null, trackFill: true, out bool[]? fill);
+            negative: false, negativeWb: null, trackFill: true, out bool[]? fill, keepMixerBorder: cal.OutputIntent == OutputIntent.Basic);
 
         if (cal.OutputIntent == OutputIntent.Basic)
         {
@@ -505,17 +508,44 @@ public static class RegionRender
                 colorManagement);
             if (target.IsExtended)
             {
-                Stage2.ApplyManagedToExtendedTarget(pixels.Data, cal, target.HighlightHeadroom);
+                Stage2.ApplyManagedToExtendedTarget(pixels.Data, cal, target.HighlightHeadroom, pixels.Width);
                 HighlightRolloff.BoundAbove(pixels.Data, target.HighlightHeadroom);
             }
             else
             {
-                Stage2.ApplyManagedAfterTargetEncoding(pixels.Data, cal, target.Space);
+                Stage2.ApplyManagedAfterTargetEncoding(pixels.Data, cal, target.Space, pixels.Width, fill);
             }
             if (fill is not null) Sprocket.ApplyMask(pixels.Data, fill);
         }
 
+        if (cal.HasHslAdjustments && cal.OutputIntent == OutputIntent.Basic)
+        {
+            var (requested, _) = Realise(frameW, frameH, cal, roi);
+            pixels = TrimMixerBorder(pixels, MixerBounds(frameW, frameH, cal, requested), requested);
+        }
         return (pixels, realised);
+    }
+
+    // The mixer samples the immediate eight neighbors in displayed coordinates,
+    // so expand before mapping through rotation/crop and trim after grading.
+    internal static (int X0, int Y0, int X1, int Y1) MixerBounds(int srcW, int srcH, FrameParams cal,
+        (int X0, int Y0, int X1, int Y1) rect)
+    {
+        if (!cal.HasHslAdjustments) return rect;
+        var (w, h) = DisplayedSize(srcW, srcH, cal);
+        return (Math.Max(0, rect.X0 - 1), Math.Max(0, rect.Y0 - 1),
+            Math.Min(w, rect.X1 + 1), Math.Min(h, rect.Y1 + 1));
+    }
+
+    internal static ImageBuffer TrimMixerBorder(ImageBuffer image,
+        (int X0, int Y0, int X1, int Y1) padded, (int X0, int Y0, int X1, int Y1) rect)
+    {
+        if (padded == rect) return image;
+        var result = new ImageBuffer(rect.X1 - rect.X0, rect.Y1 - rect.Y0).InheritSourceFrom(image);
+        int offset = (rect.Y0 - padded.Y0) * image.Width + rect.X0 - padded.X0;
+        for (int y = 0; y < result.Height; y++)
+            Array.Copy(image.Data, (offset + y * image.Width) * 3, result.Data, y * result.Width * 3, result.Width * 3);
+        return result;
     }
 
     // ── request → whole displayed pixels ─────────────────────────────────────────

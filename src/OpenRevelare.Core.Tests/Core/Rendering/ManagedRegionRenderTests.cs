@@ -35,11 +35,16 @@ public sealed class ManagedRegionRenderTests
         AssertSameRenderSemantics(full, patch.Frame);
     }
 
-    [Fact]
-    public void Managed_v2_slice_matches_full_region_and_corresponding_pipeline_pixels()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Managed_v2_slice_matches_full_region_and_corresponding_pipeline_pixels(bool mix)
     {
         WorkingFrame source = MakeWorkingFrame(MakeNegative(18, 13));
         FrameParams parameters = ManagedParameters();
+        if (mix)
+            foreach (var band in Enum.GetValues<HslBand>())
+                parameters.Hsl = parameters.Hsl.With(band, new(.2, .1, -.15));
         var requested = new RegionRender.Roi(0.22, 0.18, 0.44, 0.51);
         using var engine = new LittleCmsEngine();
 

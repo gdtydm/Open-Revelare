@@ -95,7 +95,7 @@ public partial class MainViewModel
         {
             HslBand? band = p.HasHslAdjustments
                 ? await Task.Run(() => SampleBeforeHsl(key, p, box, assumption, rect, cts.Token), cts.Token)
-                : HslMixer.PickBand(displayed, rect);
+                : HslMixer.PickBand(displayed, rect, p.ResolvedOutputSpace);
             if (_disposed || cts.IsCancellationRequested || key != _publishedPreviewKey
                 || !ReferenceEquals(key.Frame, CurrentFrame) || !ReferenceEquals(displayed, _previewRenderedFrame)) return false;
             if (band is not { } selected)
@@ -134,10 +134,10 @@ public partial class MainViewModel
             {
                 if (reuseFilm && FilmPreviewCacheEnabled && _filmPreviews.TryRenderNegativePreview(source, boxed,
                     key.Pipeline, ColorManagement, ct, key.Source, PreviewMaxEdge, out var proxy, out _))
-                    return HslMixer.PickBand(proxy, rect);
+                    return HslMixer.PickBand(proxy, rect, p.ResolvedOutputSpace);
 
                 var positive = RenderPhotoMaster(source, boxed, key.Pipeline, ct, key.Source, reuseFilm);
-                return HslMixer.PickBand(positive, rect);
+                return HslMixer.PickBand(positive, rect, p.ResolvedOutputSpace);
             });
         }
         finally { _previewRenderLane.Release(); }

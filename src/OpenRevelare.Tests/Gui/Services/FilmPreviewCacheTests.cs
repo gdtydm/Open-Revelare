@@ -188,6 +188,42 @@ public sealed class FilmPreviewCacheTests
     }
 
     [Fact]
+    public void Mixer_cache_tracks_color_changes_across_zero_and_releases_its_pixels()
+    {
+        var previous = GpuAcceleration.Mode;
+        try
+        {
+            GpuAcceleration.Mode = GpuAccelerationMode.Off;
+            const ColorPipelineVersion version = ColorPipelineVersion.ManagedV2;
+            var source = Source();
+            var p = Parameters();
+            var cache = new FilmPreviewCache(() => 4L << 30, editByteLimit: 4L << 20);
+            using var cmm = new LittleCmsEngine();
+            void Check() => EqualRender(Pipeline.Render(source, p, version, cmm), cache.Render(source, p, version, cmm, default));
+
+            p.Hsl = default(HslSettings).With(HslBand.Red, new(0.12, 0.1, 0.2));
+            Check();
+            Check();
+            long used = cache.ResidentBytes;
+            Assert.True(used > 0);
+            p.Hsl = default;
+            Check();
+            Assert.Equal(used, cache.ResidentBytes);
+            p.Hsl = default(HslSettings).With(HslBand.Aqua, new(-0.2, 0.1, -0.2));
+            Check();
+            p.Saturation = 0.3;
+            Check();
+            Check();
+            p.CurvePointsR = [(0, 0), (0.4, 0.55), (1, 1)];
+            Check();
+            Check();
+            cache.TrimTo(0);
+            Assert.Equal(0, cache.ResidentBytes);
+        }
+        finally { GpuAcceleration.Mode = previous; }
+    }
+
+    [Fact]
     public void Trimming_drops_curve_cache_first_and_rebuilds_the_same_image()
     {
         var cache = new FilmPreviewCache(() => 4L << 30, editByteLimit: 4L << 20);

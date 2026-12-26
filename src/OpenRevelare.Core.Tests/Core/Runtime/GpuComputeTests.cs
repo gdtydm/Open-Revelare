@@ -163,6 +163,18 @@ public sealed class GpuComputeTests
                 p.DMaxPerChannel = [1.95 - edit, 2.1 - edit, 2.25 - edit];
                 if (edit > 0) p.Hsl = default(HslSettings).With(HslBand.Yellow, new(edit * 8, 0.3, -0.4))
                     .With(HslBand.Magenta, new(-0.5, -0.7, 0.4));
+                Check();
+            }
+            // Other sliders can change while the resident pixels stay the same.
+            p.Hsl = default(HslSettings).With(HslBand.Red, new(0.2, -0.1, 0.2));
+            Check();
+            p.CurvePointsR[1] = (0.4, 0.3);
+            Check();
+            p.FlipH = !p.FlipH;
+            Check();
+
+            void Check()
+            {
                 var full = Pipeline.Render(source, p, ColorPipelineVersion.ManagedV2, cmm);
                 var expected = Resample.ResizeRendered(full, p.ResolvedOutputSpace, 151, false);
                 Assert.True(Pipeline.TryRenderMetalNegativePreview(source, prepared, p, cmm, 151, out var preview),

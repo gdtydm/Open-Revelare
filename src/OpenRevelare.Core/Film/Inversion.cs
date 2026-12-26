@@ -249,6 +249,11 @@ public static class Inversion
         return value < 0f ? 0f : value;
     }
 
+    // Read-only. The caller appends adjustment tables with Array.Resize,
+    // which allocates a new buffer and leaves this one unchanged.
+    private sealed record DisplayTables(double[][] Density, DensityEndpoints Endpoints, float[] Data);
+    private static DisplayTables? _lastDisplay;
+
     // The resident Metal pass uses the same density LUT, affine and scalar Cineon
     // rendering as export. Only the three small tables change when the endpoints move.
     internal static float[]? BuildDisplayTables(FrameParams cal)
@@ -259,6 +264,10 @@ public static class Inversion
 
         double[][] density = DensityLuts(cal);
         var endpoints = DensityEndpoints.For(cal);
+        var cached = Volatile.Read(ref _lastDisplay);
+        if (cached?.Density == density && endpoints.Scale.AsSpan().SequenceEqual(cached.Endpoints.Scale)
+            && endpoints.Offset.AsSpan().SequenceEqual(cached.Endpoints.Offset))
+            return cached.Data;
         var display = new float[3 * LutSize];
         ParallelSweep.Over(display.Length, (from, to) =>
         {
@@ -271,6 +280,7 @@ public static class Inversion
         });
         LogEncoding.ToCineon(display);
         ColorPipeline.CineonToDisplay(display);
+        Volatile.Write(ref _lastDisplay, new DisplayTables(density, endpoints, display));
         return display;
     }
 
