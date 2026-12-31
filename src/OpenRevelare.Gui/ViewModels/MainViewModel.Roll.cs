@@ -284,7 +284,7 @@ public partial class MainViewModel
 
     public string FilmTypeHint => FilmTypeIndex switch
     {
-        0 => Loc.T("彩色负片：橙色片基为黑端，画面高光为白端；三层染料各自独立，两端各三个密度共六个自由度。带片边或多画格的扫描件，先裁切/拆分再自动校准更准。"),
+        0 => Loc.T("彩色负片：未曝光片基为黑端，画面高光为白端；三层染料各自独立，两端各三个密度共六个自由度。带片边或多画格的扫描件，先裁切/拆分再自动校准更准。"),
         1 => Loc.T("可分别采样光源与片基，调整观片亮度。"),
         2 => Loc.T("黑白负片：三通道折成一路亮度，反相只用一对端点。"),
         _ => Loc.T("可分别采样光源与片基，调整观片亮度。"),
@@ -300,7 +300,7 @@ public partial class MainViewModel
 
     public string FilmBaseToolTip => _isPositiveFilm
         ? Loc.T("采均匀光源透光区或齿孔内部。")
-        : Loc.T("每个通道读作黑的密度（相对完全透光 T=1）。负片的橙色片基必然 R<G<B，典型 0.09 / 0.29 / 0.54。展开三个分量可调暗部色偏。");
+        : Loc.T("每个通道读作黑的密度（相对完全透光 T=1）。各通道的密度次序随片基和扫描条件而变。展开三个分量可调暗部色偏。");
 
     public string FilmBaseBtnText => _isPositiveFilm ? Loc.T("光源采样") : Loc.T("片基采样");
 
@@ -338,7 +338,7 @@ public partial class MainViewModel
 
     public string MonochromeHint => _monochrome
         ? Loc.T("三通道折成一路亮度后反相，只用一对端点；白平衡与逐通道端点对银影没有意义，已收起。印片风格仍会叠加它自己的色偏。")
-        : Loc.T("彩色负片：橙色片基与三层染料，六个自由度各自独立。");
+        : Loc.T("彩色负片：未曝光片基与三层染料，六个自由度各自独立。");
 
     // ══ HDR ═══════════════════════════════════════════════════════════════════
     //

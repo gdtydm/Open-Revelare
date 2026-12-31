@@ -17,28 +17,19 @@ internal static class FilmBaseRollEstimator
     /// <see cref="EstimateTBaseByMode"/> cannot help either: it needs a board cut to bound the
     /// base from above, and refuses without one for the reason given in its own remarks.
     ///
-    /// What identifies the sliver is that it is a SEPARATE CLUSTER — a second peak above the
-    /// picture's distribution with a genuine valley between them — that also sits at the frame's
-    /// EDGE and is ORANGE. All three tests are required:
-    ///
-    ///  * separate cluster, or a bright picture region qualifies;
-    ///  * at the edge, because bare rebate is at the film's margin while a blown highlight is not;
-    ///  * orange (R &gt; G &gt; B by a clear margin), because that is what a C-41 mask IS, and it is
-    ///    the test a specular white highlight at the frame edge fails.
-    ///
-    /// Returns null unless all three hold, so a frame with no visible base falls through to the
-    /// existing estimators unchanged.
+    /// Look for a separated bright cluster with an extended, stable edge and an abrupt
+    /// transition into the picture. Neither the film dye nor the scanner's channel order
+    /// is known in advance. A failed geometry test leaves the content fallback available.
     /// </summary>
     /// <param name="image">Frame to measure, in the raw luma domain.</param>
     /// <param name="valueImage">Optional post-decouple buffer supplying the averaged VALUES while
     /// <paramref name="image"/> supplies the luma. Same split as the other estimators.</param>
-    /// <param name="allowNeutralCarrier">Waive only the orange-mask test for an explicitly
-    /// monochrome roll. Spatial separation and edge support remain mandatory.</param>
-    /// <returns>The (3,) base, or null when no qualifying sliver was found.</returns>
+    /// <param name="upperLumaCut">Optional raw board cutoff, inclusive.</param>
+    /// <param name="scratch">Reusable luma storage for sequential roll analysis.</param>
     internal static double[]? EstimateTBaseFromEdgeSliver(ImageBuffer image,
                                                         ImageBuffer? valueImage = null,
-                                                        bool allowNeutralCarrier = false,
-                                                        double? upperLumaCut = null)
+                                                        double? upperLumaCut = null,
+                                                        double[]? scratch = null)
     {
         const int Bins = 256;
         // The sliver is small by definition; anything larger is a region of the picture.
@@ -57,16 +48,14 @@ internal static class FilmBaseRollEstimator
         if (values.PixelCount != n) values = image;
         float[] s = image.Data, v = values.Data;
 
-        var luma = new double[n];
+        var luma = scratch ?? GC.AllocateUninitializedArray<double>(n);
         var hist = new int[Bins];
         for (int p = 0; p < n; p++)
         {
             int i = p * 3;
             double l = ((double)s[i] + s[i + 1] + s[i + 2]) / 3.0;
             luma[p] = l;
-            // The light board / scanner surround above a known cut is not film. Without this
-            // bound it becomes the brightest edge cluster, especially when monochrome mode has
-            // correctly waived the orange-mask test for a colourless carrier.
+            // Exclude the surround in raw coordinates, even with a corrected value image.
             if (upperLumaCut is not double upper || l <= upper)
                 hist[Math.Clamp((int)(l * Bins), 0, Bins - 1)]++;
         }
@@ -75,7 +64,7 @@ internal static class FilmBaseRollEstimator
         // histogram is still falling away from that cluster. Where it turns back up, the cluster
         // has ended and the picture below has begun — that turning point is the cut.
         double[]? sliver = TryExtractNarrowEdgeSliver(
-            luma, hist, v, w, h, n, upperLumaCut, allowNeutralCarrier, MinShare, MaxShare, MinEdgeShare, EdgeBand);
+            luma, hist, v, w, h, n, upperLumaCut, MinShare, MaxShare, MinEdgeShare, EdgeBand);
         if (sliver is not null) return sliver;
 
         // When no board cut was detected (e.g. a 120 copy-stand negative whose bare margins cover
@@ -84,21 +73,58 @@ internal static class FilmBaseRollEstimator
         // Look for a broad, spatially validated bare-rebate mode concentrated in the outer border
         // at the bright ceiling of the central picture.
         if (upperLumaCut is null)
-            return EstimateTBaseFromBorderMode(luma, v, w, h, allowNeutralCarrier);
+            return EstimateTBaseFromBorderMode(luma, v, w, h);
 
         return null;
     }
 
-    private static bool PassesCarrierColorGate(double m0, double m1, double m2, bool allowNeutralCarrier)
+    // Probe up to 64 cross-sections per side. A compact highlight can sit entirely in
+    // the border band, but a rebate runs along the edge at a fairly steady depth.
+    // Check RGB against the candidate itself, symmetrically under channel permutation.
+    private static bool HasStableMargin(double[] luma, float[] values, int w, int h,
+        int bx, int by, double low, double high, double r, double g, double b)
     {
-        // Colour-negative mode needs the orange-mask test to reject a bright scene stripe or bare
-        // copy lamp. A C-41 orange mask always suppresses blue below both red and green — true in
-        // balanced scanner RGB (R > G > B) and in camera-native UniWB RAW where Bayer green
-        // sensitivity makes bare orange base read G > R > B (e.g. R/B ≈ 2.2 while G > R).
-        // A monochrome carrier waives only this colour test; topology requirements stay intact.
-        const double MinOrangeRatio = 1.35;
-        if (allowNeutralCarrier) return true;
-        return m0 > m2 && m1 > m2 && m0 / Math.Max(m2, 1e-6) >= MinOrangeRatio;
+        const double RelativeTolerance = 0.12;
+        double limit = RelativeTolerance * RelativeTolerance * (r * r + g * g + b * b);
+        int step = Math.Max(1, Math.Min(w, h) / 400);
+
+        bool Matches(int p)
+        {
+            int i = p * 3;
+            double dr = values[i] - r, dg = values[i + 1] - g, db = values[i + 2] - b;
+            return dr * dr + dg * dg + db * db <= limit;
+        }
+
+        bool Along(int origin, int across, int inward, int length, int depth)
+        {
+            int probes = Math.Min(64, length);
+            int required = Math.Max(4, (probes + 3) / 4);
+            int support = 0, lastDepth = -1, lastProbe = -1;
+            for (int j = 0; j < probes; j++)
+            {
+                int start = origin + (int)((j + 0.5) * length / probes) * across;
+                for (int d = 0, p = start; d < depth; d++, p += inward)
+                {
+                    double t = luma[p];
+                    if (t < low || t > high || !Matches(p)) continue;
+                    double next = luma[p + step * inward];
+                    if (next >= low || t - next < 0.08 * t) continue;
+                    // A graded light leak can have a thin bright tip. Its strongest
+                    // drop is farther in, at the actual film, not at the first step.
+                    if (next - luma[p + 2 * step * inward] > t - next) continue;
+                    if (j - lastProbe > 2 || Math.Abs(d - lastDepth) > 2 * step)
+                        support = 0;
+                    lastDepth = d;
+                    lastProbe = j;
+                    if (++support >= required) return true;
+                    break;
+                }
+            }
+            return false;
+        }
+
+        return (by + 2 * step <= h && (Along(0, 1, w, w, by) || Along((h - 1) * w, 1, -w, w, by)))
+            || (bx + 2 * step <= w && (Along(0, w, 1, h, bx) || Along(w - 1, w, -1, h, bx)));
     }
 
     private static double[]? TryExtractNarrowEdgeSliver(
@@ -109,7 +135,6 @@ internal static class FilmBaseRollEstimator
         int h,
         int n,
         double? upperLumaCut,
-        bool allowNeutralCarrier,
         double minShare,
         double maxShare,
         double minEdgeShare,
@@ -151,7 +176,8 @@ internal static class FilmBaseRollEstimator
         if ((double)edge / count < minEdgeShare) return null;
 
         double m0 = a0 / count, m1 = a1 / count, m2 = a2 / count;
-        if (!PassesCarrierColorGate(m0, m1, m2, allowNeutralCarrier)) return null;
+        if (!HasStableMargin(luma, v, w, h, bx, by, Math.BitIncrement(cutLuma),
+                             upperLumaCut ?? double.PositiveInfinity, m0, m1, m2)) return null;
 
         var tb = new[] { m0, m1, m2 };
         FilmBaseSampling.Quantise(tb);
@@ -166,8 +192,7 @@ internal static class FilmBaseRollEstimator
     ///   1. Concentrates heavily in the outer 15% border/inter-frame band (&gt;= 80% of mode pixels);
     ///   2. Sits at the bright ceiling of the central 70%×70% picture (&lt;= 1.5% of interior pixels
     ///      brighter than the mode window), rejecting midtone picture modes on borderless scans;
-    ///   3. Spans at least two border sides (or a strong full-edge strip) and passes the carrier
-    ///      colour gate.
+    ///   3. Spans at least two border sides (or a strong full-edge strip) with stable transmission.
     /// Small bright stray-light clusters (&lt; 8% of the frame, such as a thin unmasked copy-stand
     /// light-leak strip — smeared or clipped) that fail the carrier gates are stepped past so the
     /// underlying bare rebate peak can be evaluated without an exposure-dependent luma threshold.
@@ -176,8 +201,7 @@ internal static class FilmBaseRollEstimator
         double[] luma,
         float[] v,
         int w,
-        int h,
-        bool allowNeutralCarrier)
+        int h)
     {
         const int FineBins = 1024;
         const double SmoothModeFloor = 0.0025;
@@ -212,6 +236,8 @@ internal static class FilmBaseRollEstimator
         int bx = Math.Max(1, (int)(w * BorderBand));
         int by = Math.Max(1, (int)(h * BorderBand));
         if (w <= bx * 2 || h <= by * 2) return null;
+        int interiorTotal = (w - 2 * bx) * (h - 2 * by);
+        double maxAbove = MaxInteriorAboveRate * interiorTotal;
         int gateStep = Math.Max(1, Math.Min(w, h) / 400);
 
         static int Smooth3(int[] hist, int idx)
@@ -247,7 +273,7 @@ internal static class FilmBaseRollEstimator
             long count = 0, borderCount = 0;
             long boundaryCount = 0, sharpBoundaryCount = 0;
             long topCount = 0, bottomCount = 0, leftCount = 0, rightCount = 0;
-            long interiorTotal = 0, interiorModeCount = 0, interiorAboveHigh = 0;
+            long interiorModeCount = 0, interiorAboveHigh = 0;
             double a0 = 0, a1 = 0, a2 = 0;
 
             for (int y = 0; y < h; y++)
@@ -264,11 +290,10 @@ internal static class FilmBaseRollEstimator
                     int p = rowOffset + x;
                     double l = luma[p];
 
-                    if (!inBorder)
-                    {
-                        interiorTotal++;
-                        if (l > high) interiorAboveHigh++;
-                    }
+                    // All subsequent windows are darker. Once the interior is
+                    // already too bright, none can satisfy the ceiling test.
+                    if (!inBorder && l > high && ++interiorAboveHigh > maxAbove)
+                        return null;
 
                     if (l < low || l > high) continue;
                     count++;
@@ -305,7 +330,7 @@ internal static class FilmBaseRollEstimator
                 }
             }
 
-            if (count == 0 || interiorTotal == 0) return null;
+            if (count == 0) return null;
             double modeShare = (double)count / n;
 
             if (borderCount > 0 && modeShare >= MinModeShare && modeShare <= MaxModeShare)
@@ -321,14 +346,13 @@ internal static class FilmBaseRollEstimator
                               && (double)sharpBoundaryCount / boundaryCount >= MinSharpBoundaryShare;
                 bool geometryOk = sharpGate
                                && borderShare >= MinBorderShare
-                               && (double)interiorAboveHigh / interiorTotal <= MaxInteriorAboveRate
                                && (double)interiorModeCount / interiorTotal <= MaxInteriorModeRate
                                && (sidesPresent >= 2
                                    || (maxSide >= (long)Math.Ceiling(n * MinModeShare) && borderShare >= 0.90));
                 if (geometryOk)
                 {
                     double m0 = a0 / borderCount, m1 = a1 / borderCount, m2 = a2 / borderCount;
-                    if (PassesCarrierColorGate(m0, m1, m2, allowNeutralCarrier))
+                    if (HasStableMargin(luma, v, w, h, bx, by, low, high, m0, m1, m2))
                     {
                         var tb = new[] { m0, m1, m2 };
                         FilmBaseSampling.Quantise(tb);
@@ -436,7 +460,9 @@ internal static class FilmBaseRollEstimator
         if (peak < 0) return null;
 
         double peakLuma = (double)peak / (Bins - 1) * scale;
-        double low = peakLuma * (1.0 - HalfWindow), high = peakLuma * (1.0 + HalfWindow);
+        // The averaging window must respect the same raw board cutoff as the histogram.
+        double low = peakLuma * (1.0 - HalfWindow);
+        double high = Math.Min(cut, peakLuma * (1.0 + HalfWindow));
 
         var sum = new double[3];
         long count = 0;
@@ -478,9 +504,8 @@ internal static class FilmBaseRollEstimator
     {
         var perFrame = new List<double[]>();
         int frames = valueImages is null ? images.Count : Math.Min(images.Count, valueImages.Count);
-        for (int f = 0; f < frames; f++)
-            if (EstimateTBaseByMode(images[f], sprocketThreshold, valueImages?[f]) is { } pick)
-                perFrame.Add(pick);
+        CollectFramePicks(images, frames, perFrame,
+            (f, _) => EstimateTBaseByMode(images[f], sprocketThreshold, valueImages?[f]), needsLuma: false);
 
         if (perFrame.Count == 0) return null;
         var tBase = new double[3];
@@ -501,14 +526,12 @@ internal static class FilmBaseRollEstimator
     /// </summary>
     internal static double[]? EstimateTBaseFromEdgeSliverFromRoll(
         IReadOnlyList<ImageBuffer> images, IReadOnlyList<ImageBuffer>? valueImages = null,
-        bool allowNeutralCarrier = false, double? upperLumaCut = null)
+        double? upperLumaCut = null)
     {
         var perFrame = new List<double[]>();
         int frames = valueImages is null ? images.Count : Math.Min(images.Count, valueImages.Count);
-        for (int f = 0; f < frames; f++)
-            if (EstimateTBaseFromEdgeSliver(
-                    images[f], valueImages?[f], allowNeutralCarrier, upperLumaCut) is { } pick)
-                perFrame.Add(pick);
+        CollectFramePicks(images, frames, perFrame,
+            (f, scratch) => EstimateTBaseFromEdgeSliver(images[f], valueImages?[f], upperLumaCut, scratch));
 
         if (perFrame.Count == 0) return null;
         var tBase = new double[3];
@@ -518,19 +541,46 @@ internal static class FilmBaseRollEstimator
         return tBase.Any(x => x <= 0) ? null : tBase;
     }
 
+    // Bound parallel work to rolls of analysis-size frames. A worker reuses
+    // its luma scratch, and ordered slots keep frame votes deterministic.
+    private static void CollectFramePicks(IReadOnlyList<ImageBuffer> images, int frames,
+        List<double[]> picks, Func<int, double[], double[]?> estimate, bool needsLuma = true)
+    {
+        int size = 0;
+        for (int f = 0; f < frames; f++) size = Math.Max(size, images[f].PixelCount);
+        int workers = frames >= 8 && size is >= 16384 and <= 512 * 512
+            ? Math.Clamp(Environment.ProcessorCount / 2, 1, 4) : 1;
+        if (!needsLuma) size = 0;
+        double[]?[] results = new double[frames][];
+        void Analyze(int worker)
+        {
+            // Only retain analysis-size buffers in the pool, never full scans.
+            var pool = size is > 0 and <= 512 * 512 ? System.Buffers.ArrayPool<double>.Shared : null;
+            var scratch = pool?.Rent(size) ?? GC.AllocateUninitializedArray<double>(size);
+            try
+            {
+                for (int f = worker; f < frames; f += workers)
+                    results[f] = estimate(f, scratch);
+            }
+            finally { pool?.Return(scratch); }
+        }
+
+        if (workers == 1) Analyze(0);
+        else Parallel.For(0, workers, Analyze);
+        foreach (var result in results)
+            if (result is not null) picks.Add(result);
+    }
+
     /// <summary>
     /// The complete automatic base decision, including which evidence won and how consistently
     /// the roll supported it. A high-confidence board-bounded mode remains the fast path. When
     /// that evidence is sparse or inconsistent, a physical edge rebate is also evaluated and the
     /// more strongly supported physical estimate wins; content remains the last resort.
-    /// <paramref name="allowNeutralCarrier"/> is for an explicitly monochrome roll only; colour
-    /// negatives keep the orange-mask rejection that prevents a bright edge subject qualifying.
     /// </summary>
     internal static FilmBaseEstimate EstimateTBaseFromRollDetailed(
         IReadOnlyList<ImageBuffer> images,
         double? sprocketThreshold = null,
-        IReadOnlyList<ImageBuffer>? valueImages = null,
-        bool allowNeutralCarrier = false)
+        IReadOnlyList<ImageBuffer>? valueImages = null)
     {
         if (images.Count == 0)
             throw new ArgumentException("EstimateTBaseFromRollDetailed: empty image list", nameof(images));
@@ -540,22 +590,18 @@ internal static class FilmBaseRollEstimator
         FilmBaseEstimate? modeEstimate = null;
         if (sprocketThreshold is not null)
         {
-            for (int f = 0; f < frames; f++)
-                if (EstimateTBaseByMode(images[f], sprocketThreshold, valueImages?[f]) is { } pick)
-                    picks.Add(pick);
+            CollectFramePicks(images, frames, picks,
+                (f, _) => EstimateTBaseByMode(images[f], sprocketThreshold, valueImages?[f]), needsLuma: false);
             if (picks.Count > 0)
                 modeEstimate = BaseEstimateFromPicks(
                     picks, FilmBaseEvidence.PhysicalMode, images, frames, physical: true);
-            // Strong mode evidence already answers the question and keeps the ordinary path at
-            // exactly its former cost. Only an uncertain one pays for the independent edge check.
+            // Only uncertain mode estimates need the independent edge check.
             if (modeEstimate is { Confidence: >= 0.75 }) return modeEstimate;
         }
 
         picks.Clear();
-        for (int f = 0; f < frames; f++)
-            if (EstimateTBaseFromEdgeSliver(
-                    images[f], valueImages?[f], allowNeutralCarrier, sprocketThreshold) is { } pick)
-                picks.Add(pick);
+        CollectFramePicks(images, frames, picks,
+            (f, scratch) => EstimateTBaseFromEdgeSliver(images[f], valueImages?[f], sprocketThreshold, scratch));
         if (picks.Count > 0)
         {
             FilmBaseEstimate edgeEstimate = BaseEstimateFromPicks(
@@ -666,7 +712,7 @@ internal static class FilmBaseRollEstimator
 
     /// <summary>
     /// Estimate T_base (D_min) across a whole roll — exclude the light-board, then take the
-    /// brightest survivor. The bare orange film base is the brightest thing in frame ONCE the
+    /// brightest survivor. The bare film base is the brightest thing in frame ONCE the
     /// board/sprockets are gone (the board is brighter still, which is exactly why it must be
     /// cut first or it gets mistaken for the base). D_min is near-constant along a roll, so the
     /// per-channel MEDIAN of the per-frame picks is the stable consensus — immune to a single
@@ -711,37 +757,31 @@ internal static class FilmBaseRollEstimator
 
         var perFrame = new List<double[]>();
         int frames = Math.Min(images.Count, valImages.Count);
-        for (int f = 0; f < frames; f++)
+        CollectFramePicks(images, frames, perFrame, (f, keptLuma) =>
         {
             ImageBuffer img = images[f], val = valImages[f];
             int total = img.PixelCount;
             float[] s = img.Data, v = val.Data;
+            if (sprocketThreshold is not double threshold)
+            {
+                for (int p = 0, i = 0; p < total; p++, i += 3)
+                    keptLuma[p] = ((double)v[i] + v[i + 1] + v[i + 2]) / 3.0;
+                return FilmBaseSampling.CoSitedFilmBase(keptLuma, v, total, 99.99);
+            }
 
-            // The board mask keys off the RAW frame, where the threshold was calibrated, but
-            // both the ranking luma and the sampled values come from the value domain — the
-            // same split HighlightDensityFromRoll uses, and required on Path A where the
-            // decouple matrix moves the channels out from under a raw-domain rank.
-            var keptLuma = new double[total];
+            // Mask in the raw domain, then rank and sample in the corrected domain.
             var keptRgb = new float[total * 3];
             int kept = 0;
-            double pct = sprocketThreshold is null ? 99.99 : 99.0;
             for (int p = 0; p < total; p++)
             {
                 int i = p * 3;
-                if (sprocketThreshold is double thr)
-                {
-                    double maskLuma = ((double)s[i] + s[i + 1] + s[i + 2]) / 3.0;
-                    if (maskLuma > thr) continue;
-                }
+                if (((double)s[i] + s[i + 1] + s[i + 2]) / 3.0 > threshold) continue;
                 int k = kept * 3;
                 keptRgb[k] = v[i]; keptRgb[k + 1] = v[i + 1]; keptRgb[k + 2] = v[i + 2];
-                keptLuma[kept] = ((double)v[i] + v[i + 1] + v[i + 2]) / 3.0;
-                kept++;
+                keptLuma[kept++] = ((double)v[i] + v[i + 1] + v[i + 2]) / 3.0;
             }
-            if (kept == 0) continue;
-            if (FilmBaseSampling.CoSitedFilmBase(keptLuma, keptRgb, kept, pct) is { } framePick)
-                perFrame.Add(framePick);
-        }
+            return kept == 0 ? null : FilmBaseSampling.CoSitedFilmBase(keptLuma, keptRgb, kept, 99.0);
+        });
 
         if (perFrame.Count == 0)
             throw new ArgumentException("EstimateTBaseFromRoll: all pixels were masked out");

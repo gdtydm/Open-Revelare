@@ -326,12 +326,6 @@ internal static class FilmBaseSampling
     /// <returns>The (3,) base, or null when the guard rejected every sample.</returns>
     internal static double[]? CoSitedFilmBase(double[] luma, float[] rgb, int count, double pct)
     {
-        var keys = new double[count];
-        Array.Copy(luma, keys, count);
-        var order = new int[count];
-        for (int i = 0; i < count; i++) order[i] = i;
-        Array.Sort(keys, order);          // ascending — the film base is the BRIGHT end
-
         double tailFraction = Math.Max(100.0 - pct, 0.0) / 100.0;
         int tailCount = Math.Clamp((int)Math.Ceiling(count * tailFraction * 2.0), 1, count);
 
@@ -342,10 +336,63 @@ internal static class FilmBaseSampling
         double spike = count * tailFraction * 10.0;
         double guard = count * tailFraction * 20.0;
 
+        // Boardless scans only need the top 0.02%. Sort a complete superset of
+        // those samples, falling back to the original sort for ambiguous ties or spikes.
+        if (pct == 99.99 && count >= 4096 &&
+            SparseBrightTail(luma, rgb, count, tailCount, spike) is { } tail)
+            return tail;
+
+        var keys = new double[count];
+        Array.Copy(luma, keys, count);
+        var order = new int[count];
+        for (int i = 0; i < count; i++) order[i] = i;
+        Array.Sort(keys, order);          // ascending — the film base is the BRIGHT end
+
         // No-guard retry: if a frame is degenerate enough that the guard ate the whole tail,
         // a plateau-contaminated base still beats no base at all.
         return BrightTailMean(keys, order, rgb, count, tailCount, spike, guard)
             ?? BrightTailMean(keys, order, rgb, count, tailCount, double.PositiveInfinity, 0.0);
+    }
+
+    private static double[]? SparseBrightTail(double[] luma, float[] rgb, int count,
+                                              int tailCount, double spike)
+    {
+        // Coarse bins never split a 16-bit plateau. They select candidates only;
+        // ranking and averaging use the original double keys and source RGB.
+        const double scale = 65535.0 / 64.0;
+        Span<int> bins = stackalloc int[1024];
+        bins.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            double t = luma[i];
+            if (!double.IsFinite(t)) return null;
+            bins[t >= 1 ? 1023 : t <= 0 ? 0 : (int)(t * scale)]++;
+        }
+
+        int first = bins.Length, size = 0;
+        while (size < tailCount) size += bins[--first];
+        if (first == 0 || size > count / 8) return null;
+        var keys = new double[size];
+        var order = new int[size];
+        int k = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (luma[i] * scale < first) continue;
+            keys[k] = luma[i];
+            order[k++] = i;
+        }
+        Array.Sort(keys, order);
+        int split = size - tailCount;
+        if (split > 0 && keys[split] == keys[split - 1]) return null;
+        // A skipped plateau could require pixels outside this subset.
+        for (int i = size - 1; i >= split;)
+        {
+            long level = QuantiseLuma(keys[i]);
+            int end = i--;
+            while (i >= 0 && QuantiseLuma(keys[i]) == level) i--;
+            if (end - i > spike) return null;
+        }
+        return BrightTailMean(keys, order, rgb, size, tailCount, spike, 0);
     }
 
     /// <summary>
@@ -821,49 +868,12 @@ internal static class FilmBaseSampling
     }
 
     /// <summary>
-    /// The largest transmittance a film base can physically have: 1.0, i.e. "fully transmissive".
-    /// A value above it is not a base — it is a saturated highlight, a RAW overshoot above clip, or
-    /// two different estimates spliced together — and <c>D_min = -log10(t)</c> turns it into a
-    /// NEGATIVE density, which puts the white end above every real pixel.
-    ///
-    /// This is not hypothetical. Read out of a real user project (42 cropped frames, "自动（整卷）"):
-    ///
-    ///   D_min = [0.297, -0.045, 0.180]  ->  t_base = [0.505, 1.109, 0.661]
-    ///
-    /// Green is 2.2x red and above unity. A neutral base cannot do that, and the whole picture then
-    /// sits above its own white end: the overexposure and the cast arrive together. 39 of those 42
-    /// frames had at least one channel below zero, with a median channel spread of 0.342.
-    ///
-    /// The estimators below all checked only <c>&lt;= 0</c>. Clamping here is the one place that
-    /// cannot be bypassed, and it is deliberately applied to NEGATIVE rolls too: their base is a
-    /// real transmittance just like a slide's, and the same impossibility applies.
+    /// Cap transmittance at unity so D_min cannot be negative. Clipping in one
+    /// channel tells us nothing about the measured colour of the other channels.
     /// </summary>
     internal static void ClampToPhysicalBase(double[] tBase)
     {
-        // A channel that reached the ceiling was CLIPPED, not measured: the sensor had nothing left
-        // to report, so its value is a lower bound on t_base rather than a reading. Such a channel
-        // carries no colour information, and keeping its ceiling value while the unclipped channels
-        // report their real base manufactures a channel spread the film never had — measured on the
-        // real roll, 4 of 8 frames hit the ceiling (the ones with 12-23% clipped pixels) and their
-        // spread reached 0.495 D, i.e. a strong cast.
-        //
-        // So the colour of a clipped channel is taken from the reliable ones: all reliable channels
-        // are set to their geometric mean, keeping the LEVEL (which is what a clipped channel still
-        // bounds from below) while dropping a colour it cannot have measured.
-        int clipped = 0, reliable = 0;
         for (int c = 0; c < tBase.Length; c++)
-        {
-            if (!(tBase[c] > 0)) continue;                      // rejected by the caller's own check
-            if (tBase[c] >= 1.0) { tBase[c] = 1.0; clipped++; }
-            else reliable++;
-        }
-        if (clipped == 0 || reliable == 0) return;
-
-        double logSum = 0;
-        for (int c = 0; c < tBase.Length; c++)
-            if (tBase[c] > 0 && tBase[c] < 1.0) logSum += Math.Log(tBase[c]);
-        double neutral = Math.Exp(logSum / reliable);
-        for (int c = 0; c < tBase.Length; c++)
-            if (tBase[c] > 0 && tBase[c] < 1.0) tBase[c] = neutral;
+            if (tBase[c] > 1.0) tBase[c] = 1.0;
     }
 }

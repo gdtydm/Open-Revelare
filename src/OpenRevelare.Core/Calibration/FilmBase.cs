@@ -49,12 +49,14 @@ public sealed record HighlightEndpointEstimate(
 /// </summary>
 public static class FilmBase
 {
+    // Keep the public allowNeutralCarrier argument for existing callers. All film
+    // bases now use the same geometric checks in both colour and monochrome modes.
     /// <inheritdoc cref="FilmBaseRollEstimator.EstimateTBaseFromEdgeSliver"/>
     public static double[]? EstimateTBaseFromEdgeSliver(ImageBuffer image,
                                                         ImageBuffer? valueImage = null,
                                                         bool allowNeutralCarrier = false,
                                                         double? upperLumaCut = null)
-        => FilmBaseRollEstimator.EstimateTBaseFromEdgeSliver(image, valueImage, allowNeutralCarrier, upperLumaCut);
+        => FilmBaseRollEstimator.EstimateTBaseFromEdgeSliver(image, valueImage, upperLumaCut);
 
     /// <inheritdoc cref="FilmBaseRollEstimator.EstimateTBaseByMode"/>
     public static double[]? EstimateTBaseByMode(ImageBuffer image,
@@ -73,7 +75,7 @@ public static class FilmBase
         IReadOnlyList<ImageBuffer> images, IReadOnlyList<ImageBuffer>? valueImages = null,
         bool allowNeutralCarrier = false, double? upperLumaCut = null)
         => FilmBaseRollEstimator.EstimateTBaseFromEdgeSliverFromRoll(
-            images, valueImages, allowNeutralCarrier, upperLumaCut);
+            images, valueImages, upperLumaCut);
 
     /// <inheritdoc cref="FilmBaseRollEstimator.EstimateTBaseFromRollDetailed"/>
     public static FilmBaseEstimate EstimateTBaseFromRollDetailed(
@@ -82,7 +84,7 @@ public static class FilmBase
         IReadOnlyList<ImageBuffer>? valueImages = null,
         bool allowNeutralCarrier = false)
         => FilmBaseRollEstimator.EstimateTBaseFromRollDetailed(
-            images, sprocketThreshold, valueImages, allowNeutralCarrier);
+            images, sprocketThreshold, valueImages);
 
     /// <inheritdoc cref="FilmBaseHighlightEstimator.DetectDMaxFromRoll"/>
     public static double? DetectDMaxFromRoll(IReadOnlyList<ImageBuffer> images, double[] tBase,

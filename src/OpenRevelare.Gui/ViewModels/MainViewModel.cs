@@ -1521,7 +1521,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     partial void OnTBaseGChanged(double value) { InvalidateBaseEndpointDiagnostics(); ScheduleRender(); }
     partial void OnTBaseBChanged(double value) { InvalidateBaseEndpointDiagnostics(); ScheduleRender(); }
 
-    /// <summary>暗端：逐通道黑点密度（对 T=1 的绝对值）。橙色片基必然 R&lt;G&lt;B。</summary>
+    /// <summary>暗端：逐通道黑点密度（对 T=1 的绝对值）。各通道独立测量。</summary>
     [ObservableProperty] private double _dMinR;
     [ObservableProperty] private double _dMinG;
     [ObservableProperty] private double _dMinB;
@@ -2572,9 +2572,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         // The camera's own white balance, applied for VIEWING ONLY. The buffer underneath stays
         // UniWB — every Stage-1 sampler reads _previewLinear, not this copy — but a UniWB negative
         // shown raw reads GREEN, because a Bayer sensor's green channel has about twice the
-        // response of red and blue. That is exactly the wrong thing under a tool that asks the
-        // user to point at "the brightest ORANGE film base": the base does not look orange, and
-        // the highlight sampler's "darkest part of the negative" is judged through a cast too.
+        // response of red and blue. The display correction helps locate the film margin
+        // and the densest part of the negative without changing what the samplers see.
         // Null for a scanner TIFF or a camera with no as-shot record, in which case this is a
         // no-op and the view is what it always was.
         NegativeView.Prepare(disp.Data, CurrentNegativeWb(),
@@ -2863,7 +2862,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             FilmBaseText = IsPositiveFilm
                 ? Loc.T("⚠ 采样区偏暗，可能不是高光/透光片基——请对准最亮的高光或透明片基重采")
-                : Loc.T("⚠ 采样区偏暗，可能不是片基——请在负片视图中对准最亮的橙色片基重采");
+                : Loc.T("⚠ 采样区偏暗，可能不是片基——请在负片视图中对准明亮均匀的未曝光片基重采");
             StatusText = FilmBaseText;
         }
         else
@@ -3123,7 +3122,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             ImageBuffer? dec = Stage1Source(_previewLinear);
             ImageBuffer? values = ReferenceEquals(dec, _previewLinear) ? null : dec;
             var (tb, physicalCandidate) = EstimateFrameBase(_previewLinear, values, sprocketThreshold,
-                useMode, allowNeutralCarrier: Monochrome || IsPositiveFilm);
+                useMode);
             // A POSITIVE's white end is the brightest material in the frame — the picture's own
             // highlight or the light table. The base estimators above were written for a negative,
             // where the brightest material is the bare orange base, so on a slide they can place
@@ -3223,10 +3222,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     }
 
     private static (double[] Transmittance, bool PhysicalCandidate) EstimateFrameBase(
-        ImageBuffer raw, ImageBuffer? values, double? cut, bool useMode, bool allowNeutralCarrier)
+        ImageBuffer raw, ImageBuffer? values, double? cut, bool useMode)
     {
         double[]? physical = useMode ? FilmBase.EstimateTBaseByMode(raw, cut, values) : null;
-        physical ??= FilmBase.EstimateTBaseFromEdgeSliver(raw, values, allowNeutralCarrier, upperLumaCut: cut);
+        physical ??= FilmBase.EstimateTBaseFromEdgeSliver(raw, values, upperLumaCut: cut);
         return physical is not null
             ? (physical, true)
             : (FilmBase.EstimateTBaseFromRoll(new[] { raw }, cut,
@@ -3881,7 +3880,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
 
             FilmBaseEstimate baseEstimate = await Task.Run(
                 () => FilmBase.EstimateTBaseFromRollDetailed(
-                    baseMaskList, cut, baseValueList, allowNeutralCarrier: Monochrome || IsPositiveFilm), ct);
+                    baseMaskList, cut, baseValueList), ct);
             // A detector can only judge frames it received. If decoding dropped part of the roll,
             // its internal agreement remains real but is less representative of the requested
             // roll. Report the attempted denominator and apply a smooth missingness penalty;

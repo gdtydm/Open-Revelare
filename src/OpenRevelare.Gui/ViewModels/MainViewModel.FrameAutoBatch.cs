@@ -79,7 +79,7 @@ public partial class MainViewModel
                         ct.ThrowIfCancellationRequested();
                         ImageBuffer values = Stage1Source(raw, p);
                         var (baseTransmittance, physicalBase) = EstimateFrameBase(raw,
-                            ReferenceEquals(raw, values) ? null : values, cut, useMode: true, allowNeutralCarrier: p.Monochrome);
+                            ReferenceEquals(raw, values) ? null : values, cut, useMode: true);
                         double[] dMin = TBaseToDensity(baseTransmittance);
                         ImageBuffer mask = crop is { } c ? Geometry.ApplyCrop(raw, c) : raw;
                         ImageBuffer keptValues = crop is { } r ? Geometry.ApplyCrop(values, r) : values;

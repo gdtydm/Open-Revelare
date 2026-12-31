@@ -209,26 +209,11 @@ public sealed partial class MainViewModel
         double[] dmin = DMinPerChannel;
         double[] tb = TBaseFromDensity(dmin);
         sb.AppendLine(Loc.F($"  T_base　R {tb[0]:F4} · G {tb[1]:F4} · B {tb[2]:F4}"));
-        // The orange mask is a physical fact with a direction: a colour negative's base passes
-        // red most and blue least. A reading that does not is a reading taken off something that
-        // is not the base — the board, a fogged frame, the surround — and saying so here is
-        // cheaper than the hour it otherwise costs.
-        //
-        // ON A BLACK-AND-WHITE ROLL THE RULE DOES NOT APPLY AND MUST NOT BE PRINTED. A silver
-        // image has no mask, so the three readings differ only by the sensor and the light, in
-        // whatever order those happen to fall — and the check would then accuse a perfectly good
-        // roll of having sampled the light board. What matters there is which reading is used, so
-        // that is what it says instead.
-        bool cameraNative = CurrentFrame is { } frame && RawDecode.IsRawExtension(frame.Path);
         sb.AppendLine(IsPositiveFilm
             ? Loc.T("  形态　　正片（反转片）卷，D_min 为高光透光端，不适用橙色片基次序")
             : Monochrome
                 ? Loc.F($"  形态　　黑白卷，不适用色罩次序；渲染只用 G 的读数 {tb[1]:F4}（三通道已折成一路）")
-                : cameraNative
-                    ? Loc.T("  形态　　相机原生 RAW 通道不适用 R ≥ G ≥ B 校验；应以灯板众数 / 边缘拓扑证据判断片基")
-                : tb[0] >= tb[1] && tb[1] >= tb[2]
-                    ? Loc.T("  形态　　R ≥ G ≥ B，与彩负橙色片基一致")
-                    : Loc.T("  形态　　不是 R ≥ G ≥ B —— 彩负片基不该是这个次序，请确认采样取到的是片基而非灯板或画面"));
+                : Loc.T("  形态　　彩色负片，片基透射率受胶片、光源和扫描设备影响，RGB 通道没有固定次序"));
         sb.AppendLine(dmin.All(v => Math.Abs(v) < 1e-9)
             ? Loc.T("  来源　　默认值 1/1/1（未采样：色罩由黑端承载，或这卷尚未标定）")
             : Loc.T("  来源　　本卷标定所得（采样或自动分析）"));

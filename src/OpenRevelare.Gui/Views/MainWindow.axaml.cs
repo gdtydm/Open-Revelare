@@ -1635,7 +1635,7 @@ public partial class MainWindow : Window
         ToggleSampling(sender, SampleMode.FilmBase,
             Vm?.IsPositiveFilm == true
                 ? Loc.T("框选光源透光区；Esc 取消。")
-                : Loc.T("片基采样：预览已切到负片。对准【最亮的橙色片基】（边缘/帧间未曝光处）拖框，松开即采样。按 Esc 取消。"),
+                : Loc.T("片基采样：预览已切到负片。对准【明亮均匀的未曝光片基】（片边或帧间）拖框，松开即采样。按 Esc 取消。"),
             useNegative: true);
 
     private void OnSampleDMaxClick(object? sender, RoutedEventArgs e) =>

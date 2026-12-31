@@ -6,6 +6,45 @@ namespace OpenRevelare.Tests;
 public class CalibrationConfidenceTests
 {
     [Fact]
+    public void Base_mode_excludes_board_inside_the_peak_window_even_with_corrected_values()
+    {
+        var raw = Solid(100, 100, 0.2f, 0.09f, 0.031f);
+        var corrected = Solid(100, 100, 0.2f, 0.09f, 0.031f);
+        for (int i = 0; i < 3000; i++)
+        {
+            // The base averages 0.49 and the board 0.51, both within 6% of the peak.
+            bool board = i >= 2000;
+            raw.Data[i * 3] = board ? 0.51f : 0.75f;
+            raw.Data[i * 3 + 1] = board ? 0.51f : 0.50f;
+            raw.Data[i * 3 + 2] = board ? 0.51f : 0.22f;
+            // Correction moves the base above the raw cutoff and the board below it.
+            corrected.Data[i * 3] = board ? 0.40f : 0.35f;
+            corrected.Data[i * 3 + 1] = board ? 0.40f : 0.65f;
+            corrected.Data[i * 3 + 2] = board ? 0.40f : 0.80f;
+        }
+
+        var roll = Enumerable.Repeat(raw, 8).ToArray();
+        var estimate = FilmBase.EstimateTBaseFromRollDetailed(roll, 0.50);
+        Assert.Equal(new double[] { 0.75f, 0.50f, 0.22f }, estimate.TBase);
+        Assert.Equal(new double[] { 0.35f, 0.65f, 0.80f },
+            FilmBase.EstimateTBaseByMode(raw, 0.50, corrected));
+    }
+
+    [Theory]
+    [InlineData(1f, 0.4f, 0.1f)]
+    [InlineData(0.23f, 1.1f, 0.64f)]
+    [InlineData(0.35f, 0.62f, 1f)]
+    [InlineData(0.999f, 0.4f, 0.1f)]
+    public void Clipping_one_base_channel_preserves_the_others(float r, float g, float b)
+    {
+        var frame = Solid(100, 100, r, g, b);
+        var estimate = FilmBase.EstimateTBaseFromRollDetailed(Enumerable.Repeat(frame, 8).ToArray());
+
+        Assert.Equal(new double[] { Math.Min(r, 1f), Math.Min(g, 1f), Math.Min(b, 1f) },
+            estimate.TBase);
+    }
+
+    [Fact]
     public void Content_only_base_is_reported_as_inference_with_a_confidence_ceiling()
     {
         var frame = Solid(100, 100, 0.30f, 0.29f, 0.28f);
@@ -31,7 +70,7 @@ public class CalibrationConfidenceTests
     }
 
     [Fact]
-    public void Neutral_edge_carrier_is_physical_only_when_monochrome_is_explicit()
+    public void Neutral_edge_carrier_uses_the_same_evidence_in_colour_and_monochrome()
     {
         ImageBuffer[] roll = Enumerable.Range(0, 8).Select(_ => NeutralEdgeCarrier()).ToArray();
 
@@ -39,10 +78,118 @@ public class CalibrationConfidenceTests
         FilmBaseEstimate monochrome = FilmBase.EstimateTBaseFromRollDetailed(
             roll, allowNeutralCarrier: true);
 
-        Assert.Equal(FilmBaseEvidence.ContentInference, colour.Evidence);
+        Assert.Equal(FilmBaseEvidence.PhysicalEdgeSliver, colour.Evidence);
+        Assert.Equal(monochrome.TBase, colour.TBase);
+        Assert.Equal(monochrome.Confidence, colour.Confidence);
         Assert.Equal(FilmBaseEvidence.PhysicalEdgeSliver, monochrome.Evidence);
         Assert.True(monochrome.Confidence >= 0.75, $"confidence={monochrome.Confidence:F3}");
         Assert.Equal(8, monochrome.SupportingFrames);
+    }
+
+    [Theory]
+    [InlineData(0.08f, 0.22f, 0.36f)]
+    [InlineData(0.27f, 0.12f, 0.35f)]
+    [InlineData(0.14f, 0.34f, 0.18f)]
+    [InlineData(0.11f, 0.09f, 0.10f)]
+    [InlineData(0.79f, 0.79f, 0.79f)]
+    [InlineData(0.30f, 0.18f, 0.08f)]
+    public void Narrow_and_wide_margins_accept_any_channel_order(float r, float g, float b)
+    {
+        const int w = 220, h = 160;
+        foreach (int side in new[] { 0, 1, 2, 3, 4 })
+        {
+            var image = Solid(w, h, 0.035f, 0.025f, 0.02f);
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    bool margin = side switch
+                    {
+                        0 => x < 3,
+                        1 => y < 3,
+                        2 => x >= w - 3,
+                        3 => y >= h - 3,
+                        _ => x < 14 || x >= w - 14 || y < 12 || y >= h - 12,
+                    };
+                    if (!margin) continue;
+                    int i = (y * w + x) * 3;
+                    image.Data[i] = r;
+                    image.Data[i + 1] = g;
+                    image.Data[i + 2] = b;
+                }
+            Assert.Equal(new double[] { r, g, b }, FilmBase.EstimateTBaseFromEdgeSliver(image));
+        }
+    }
+
+    [Fact]
+    public void Edge_geometry_rejects_compact_highlights_and_mixed_colours_at_constant_luma()
+    {
+        var patch = Solid(200, 150, 0.02f, 0.02f, 0.02f);
+        var stripe = Solid(200, 150, 0.02f, 0.02f, 0.02f);
+        for (int y = 0; y < 150; y++)
+            for (int x = 0; x < 8; x++)
+            {
+                int i = (y * 200 + x) * 3;
+                if (y < 20) Array.Fill(patch.Data, 0.7f, i, 3);
+                stripe.Data[i] = y % 2 == 0 ? 0.4f : 0.1f;
+                stripe.Data[i + 1] = 0.2f;
+                stripe.Data[i + 2] = y % 2 == 0 ? 0.1f : 0.4f;
+            }
+        Assert.Null(FilmBase.EstimateTBaseFromEdgeSliver(patch));
+        Assert.Null(FilmBase.EstimateTBaseFromEdgeSliver(stripe));
+    }
+
+    [Fact]
+    public void Mixed_roll_ignores_missing_edges_and_counts_only_consistent_corrected_values()
+    {
+        var raw = Enumerable.Range(0, 12).Select(i => i < 9
+            ? NeutralCarrierInsideWhiteSurround() : Solid(192, 144, 0.08f, 0.08f, 0.08f)).ToArray();
+        var corrected = raw.Select((im, i) => i < 7
+            ? Solid(im.Width, im.Height, 0.35f, 0.60f, 0.85f)
+            : Solid(im.Width, im.Height, 0.16f, 0.08f, 0.06f)).ToArray();
+        var pooled = FilmBase.EstimateTBaseFromEdgeSliverFromRoll(raw, corrected, upperLumaCut: 0.5);
+        Assert.Equal(new double[] { 0.35f, 0.60f, 0.85f }, pooled);
+
+        var noBoard = raw.Select((im, i) => i < 9 ? NeutralEdgeCarrier() : im).ToArray();
+        var values = noBoard.Select((im, i) => i < 7
+            ? Solid(im.Width, im.Height, 0.35f, 0.60f, 0.85f)
+            : Solid(im.Width, im.Height, 0.16f, 0.08f, 0.06f)).ToArray();
+        var result = FilmBase.EstimateTBaseFromRollDetailed(noBoard, valueImages: values);
+        Assert.Equal(FilmBaseEvidence.PhysicalEdgeSliver, result.Evidence);
+        Assert.Equal(pooled, result.TBase);
+        Assert.Equal(7, result.SupportingFrames);
+        Assert.Equal(12, result.TotalFrames);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Boardless_bright_tail_matches_full_sort_including_plateaus_and_ties(int kind)
+    {
+        const int count = 20000;
+        var rgb = new float[count * 3];
+        var random = new Random(41);
+        for (int p = 0; p < count; p++)
+        {
+            float t = random.NextSingle() * 0.6f;
+            if (kind == 1 && p < 120) t = 1f;
+            if (kind == 2 && p < 12) t = 0.875f;
+            rgb[p * 3] = t;
+            rgb[p * 3 + 1] = p % 2 == 0 ? t * 0.5f : t;
+            rgb[p * 3 + 2] = p % 2 == 0 ? t : t * 0.5f;
+        }
+        var keys = Enumerable.Range(0, count)
+            .Select(p => ((double)rgb[3 * p] + rgb[3 * p + 1] + rgb[3 * p + 2]) / 3).ToArray();
+        var order = Enumerable.Range(0, count).ToArray();
+        Array.Sort((double[])keys.Clone(), order);
+        // Only the 120-pixel plateau exceeds the spike guard. The smaller tie
+        // straddles the tail cutoff and must preserve the full sort's choice.
+        int take = (int)Math.Ceiling(count * ((100 - 99.99) / 100) * 2);
+        int skip = kind == 1 ? 120 : 0;
+        var tail = order.Reverse().Skip(skip).Take(take).ToArray();
+        var expected = Enumerable.Range(0, 3)
+            .Select(c => tail.Average(p => (double)rgb[3 * p + c])).ToArray();
+        Assert.Equal(expected, FilmBaseSampling.CoSitedFilmBase(keys, rgb, count, 99.99));
     }
 
     [Fact]
