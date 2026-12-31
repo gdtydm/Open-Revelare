@@ -6,7 +6,7 @@
 
 [下载 Apple Silicon DMG · v1.12.3.2](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.2/OpenRevelare-1.12.3.2-arm64.dmg) · [发布说明与校验文件](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.2) · [安装](#安装) · [第一卷指南](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.md) · [实测数据](docs/performance/macos/README.md) · [English](README.en.md)
 
-> **v1.12.3.2 新增分屏对比**　安装后在 Develop 中打开一张负片，按 `Y` 即可对比去色罩前后的画面。本仓库仅维护 Apple Silicon Mac 版，其他平台请参阅[上游发布页](https://github.com/Toshihiko-Lin/Open-Revelare/releases)。
+> **v1.12.3.2 新增分屏对比**　安装后在 Develop 中打开一张负片，按 `Y` 即可对比去色罩前后的画面。本版还优化了 Dmin 和 Dmax 拖动预览，支持缩小到原图的 25%，并保留「适应窗口」。本仓库仅维护 Apple Silicon Mac 版，其他平台请参阅[上游发布页](https://github.com/Toshihiko-Lin/Open-Revelare/releases)。
 
 ![OpenRevelare 分屏实测。左侧是蓝天花树的原始负片，右侧是同一帧反转后的成片，分界线位于画面中央。](docs/assets/mac/split-view.png)
 

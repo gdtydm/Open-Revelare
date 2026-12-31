@@ -6,7 +6,7 @@ Turn camera RAW files or positive-mode TIFF scans of negatives into finished pho
 
 [简体中文](README.md) · [Apple Silicon DMG · v1.12.3.2](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.2/OpenRevelare-1.12.3.2-arm64.dmg) · [Release notes and checksum](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.2) · [Your first roll](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.en.md) · [Benchmarks and CSV files](docs/performance/macos/README.md)
 
-> **New in v1.12.3.2** · The DMG now includes split view. Open a negative in Develop and press `Y` to compare it with the finished image. This fork maintains Apple Silicon Mac builds only. See [upstream releases](https://github.com/Toshihiko-Lin/Open-Revelare/releases) for other platforms.
+> **New in v1.12.3.2** · The DMG now includes split view. Open a negative in Develop and press `Y` to compare it with the finished image. This release also improves preview updates while dragging Dmin or Dmax and adds 25% zoom alongside Fit. This fork maintains Apple Silicon Mac builds only. See [upstream releases](https://github.com/Toshihiko-Lin/Open-Revelare/releases) for other platforms.
 
 ![Split view of a flowering tree against the sky. The original negative is on the left and the finished image is on the right.](docs/assets/mac/split-view.png)
 
