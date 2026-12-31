@@ -4,13 +4,13 @@
 
 Turn camera RAW files or positive-mode TIFF scans of negatives into finished photographs. Calibrate a roll, refine individual frames and check the result against the negative. This Apple Silicon fork builds on [Toshihiko-Lin/Open-Revelare v1.12.3](https://github.com/Toshihiko-Lin/Open-Revelare/tree/v1.12.3).
 
-[简体中文](README.md) · [Apple Silicon DMG · v1.12.3.1](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.1/OpenRevelare-1.12.3.1-arm64.dmg) · [Release notes and checksum](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.1) · [Your first roll](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.en.md) · [Benchmarks and CSV files](docs/performance/macos/README.md)
+[简体中文](README.md) · [Apple Silicon DMG · v1.12.3.2](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.2/OpenRevelare-1.12.3.2-arm64.dmg) · [Release notes and checksum](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.2) · [Your first roll](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.en.md) · [Benchmarks and CSV files](docs/performance/macos/README.md)
 
-> **Which version should I use?** The v1.12.3.1 DMG includes the film-base fixes, eight-band HSL, snapshots and Finishing comparison. For **split view** as shown below, [build from main](README.md#构建与验证). This fork maintains macOS builds only. See [upstream releases](https://github.com/Toshihiko-Lin/Open-Revelare/releases) for other platforms.
+> **New in v1.12.3.2** · The DMG now includes split view. Open a negative in Develop and press `Y` to compare it with the finished image. This fork maintains Apple Silicon Mac builds only. See [upstream releases](https://github.com/Toshihiko-Lin/Open-Revelare/releases) for other platforms.
 
 ![Split view of a flowering tree against the sky. The original negative is on the left and the finished image is on the right.](docs/assets/mac/split-view.png)
 
-In Develop, press **`Y`** or click **Split** next to **Negative**. Drag the divider to compare the same detail, double-click to center it, or press `Esc` to exit. Zoom, pan and rotation stay aligned. The histogram and export use the finished image.
+You can also click **Split** next to **Negative**. Drag the divider to compare the same detail, double-click to center it, or press `Esc` to exit. Zoom, pan and rotation stay aligned. The histogram and export use the finished image.
 
 ## What changed since upstream v1.12.3?
 
@@ -83,7 +83,7 @@ The editor reuses intermediate results and adjusts cache budgets to available me
 
 Download the DMG and SHA256SUMS.txt from the same release. Run `shasum -a 256 -c SHA256SUMS.txt` in the download directory. Stop if verification fails. Quit any running copy and back it up if needed. Open the DMG and drag OpenRevelare.app to Applications. The app includes the .NET runtime. This release is ad-hoc signed and has no Apple notarization. If macOS blocks the first launch, verify the source and checksum before reviewing the prompt in System Settings → Privacy & Security.
 
-For split view, follow the [Apple Silicon build and test commands](README.md#构建与验证) or see the [macOS packaging workflow](.github/workflows/release.yml).
+To build from source, follow the [Apple Silicon build and test commands](README.md#构建与验证) or see the [macOS packaging workflow](.github/workflows/release.yml).
 
 ## Licensing
 

@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <!-- macOS fork version. The last component is the fork revision. -->
-    <Version>1.12.3.1</Version>
+    <Version>1.12.3.2</Version>
     <!-- Also the assembly name, hence the avares://OpenRevelare/ resource URIs. -->
     <AssemblyName>OpenRevelare</AssemblyName>
     <AssemblyTitle>OpenRevelare</AssemblyTitle>

@@ -4,13 +4,13 @@
 
 从相机翻拍的 RAW 或扫描仪正扫的负像 TIFF 开始，整卷去色罩，逐张调色，再导出成片。这个 Apple Silicon 分支基于 [Toshihiko-Lin / Open-Revelare v1.12.3](https://github.com/Toshihiko-Lin/Open-Revelare/tree/v1.12.3)，重点改进了片基识别、胶片颗粒调色和预览与导出的颜色一致性。
 
-[下载 Apple Silicon DMG · v1.12.3.1](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.1/OpenRevelare-1.12.3.1-arm64.dmg) · [安装](#安装) · [第一卷指南](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.md) · [实测数据](docs/performance/macos/README.md) · [English](README.en.md)
+[下载 Apple Silicon DMG · v1.12.3.2](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.2/OpenRevelare-1.12.3.2-arm64.dmg) · [发布说明与校验文件](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.2) · [安装](#安装) · [第一卷指南](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.md) · [实测数据](docs/performance/macos/README.md) · [English](README.en.md)
 
-> **版本选择**　v1.12.3.1 已包含片基修复、八色 HSL、快照和 Finishing 对比。下图的 **分屏对比线** 在该版本发布后加入，需要从 [main 构建](#构建与验证)。本仓库仅维护 macOS 版，其他平台请参阅[上游发布页](https://github.com/Toshihiko-Lin/Open-Revelare/releases)。
+> **v1.12.3.2 新增分屏对比**　安装后在 Develop 中打开一张负片，按 `Y` 即可对比去色罩前后的画面。本仓库仅维护 Apple Silicon Mac 版，其他平台请参阅[上游发布页](https://github.com/Toshihiko-Lin/Open-Revelare/releases)。
 
 ![OpenRevelare 分屏实测。左侧是蓝天花树的原始负片，右侧是同一帧反转后的成片，分界线位于画面中央。](docs/assets/mac/split-view.png)
 
-在 Develop 里打开负片，按 **`Y`**，或点击「负片」旁的「分屏」。拖动竖线检查同一处细节，双击居中，按 `Esc` 退出。左右画面同步缩放、平移和旋转。直方图始终反映成片，导出文件不含分界线。
+也可以点击「负片」旁的「分屏」。拖动竖线检查同一处细节，双击居中，按 `Esc` 退出。左右画面同步缩放、平移和旋转。直方图始终反映成片，导出文件不含分界线。
 
 ## 相比原版，改变了什么
 
@@ -97,7 +97,7 @@ RGB 直方图共享纵轴，可切换线性或对数计数。计算纵轴峰值�
 ## 安装
 
 1. 下载上方 DMG。应用内含 .NET 运行环境，日常使用无需安装 SDK。
-2. 如需校验，把 DMG 与同一 Release 的 [SHA256SUMS.txt](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.1/SHA256SUMS.txt) 放到同一目录，在该目录执行 `shasum -a 256 -c SHA256SUMS.txt`。校验不通过时请停止安装。
+2. 如需校验，把 DMG 与同一 Release 的 [SHA256SUMS.txt](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.2/SHA256SUMS.txt) 放到同一目录，在该目录执行 `shasum -a 256 -c SHA256SUMS.txt`。校验不通过时请停止安装。
 3. 退出旧版，打开 DMG，将 **OpenRevelare.app** 拖到 **Applications**，推出磁盘映像后从「应用程序」启动。与上游安装包同名，同时保留两版时请先备份旧版。
 4. 该版本采用本地 ad-hoc 签名，未经过 Apple 公证。如果 macOS 拦截首次启动，请在确认下载来源和校验结果后，查看「系统设置 → 隐私与安全性」中的提示。遇到文件损坏或校验错误请重新下载。
 
