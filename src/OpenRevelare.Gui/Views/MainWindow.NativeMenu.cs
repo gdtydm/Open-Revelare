@@ -207,6 +207,7 @@ public partial class MainWindow
                 Bind(Item(Loc.T("修片"), OnDevelopModeClick), nameof(Vm.HasImage)),
                 new NativeMenuItemSeparator(),
                 Bind(Item(Loc.T("查看负片"), OnMenuViewNegClick), nameof(Vm.HasImage)),
+                Bind(Item(Loc.T("去色罩前后对比"), OnComparisonClick), nameof(Vm.IsNegativeFilm)),
                 new NativeMenuItemSeparator(),
                 Bind(Item(Loc.T("适合窗口"), OnFitClick), nameof(Vm.HasImage)),
                 Bind(Item(Loc.T("实际像素 100%"), OnActualSizeClick, gesture: "D1"), nameof(Vm.HasImage)),

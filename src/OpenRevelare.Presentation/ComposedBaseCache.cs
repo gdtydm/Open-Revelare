@@ -50,7 +50,9 @@ public sealed class ComposedBaseCache
         PresentationScene background,
         PixelSize viewport,
         IReadOnlyList<PresentationOverlay> overlays,
-        IReadOnlyList<PresentationRasterPrimitive> primitives)
+        IReadOnlyList<PresentationRasterPrimitive> primitives,
+        PresentationScene? before = null,
+        int splitColumn = 0)
     {
         ArgumentNullException.ThrowIfNull(background);
         ArgumentNullException.ThrowIfNull(overlays);
@@ -69,10 +71,10 @@ public sealed class ComposedBaseCache
         // The primitives are rasterised over a COPY of the base (the cached scene is immutable and
         // must stay so) — into the same scratch array every frame rather than a new one. With no
         // primitives the base itself is returned.
-        if (primitives.Count == 0) return _base!;
+        if (primitives.Count == 0 && before is null) return _base!;
         int length = _base!.LinearExtendedSrgbRgba.Length;
         if (_scratch is null || _scratch.Length != length) _scratch = new Half[length];
-        return CpuPresentationCompositor.ComposePrimitivesInto(_scratch, _base, primitives);
+        return CpuPresentationCompositor.ComposePrimitivesInto(_scratch, _base, primitives, before, splitColumn);
     }
 
     /// <summary>Drops the held base — e.g. when the roll closes, so its viewport-sized pixels can be collected.</summary>

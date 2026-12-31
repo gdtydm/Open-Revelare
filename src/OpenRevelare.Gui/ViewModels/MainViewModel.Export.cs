@@ -367,6 +367,7 @@ public partial class MainViewModel
     {
         CancelSharpPatchRequest();
         if (Patch is not null) Patch = null;
+        SetComparisonPatch(null);
         SchedulePatchCleanup();
     }
 
@@ -387,13 +388,27 @@ public partial class MainViewModel
     {
         using var patchTrace = RenderTrace.Scope("zoom.patch.total");
         if (_photoExportActive || CurrentFrame is not { } frame || !HasImage) return;
-        bool negative = _showingNegative;
+        static bool Covers(SharpPatch? patch, RegionRender.Roi area) =>
+            patch is not null && patch.X <= area.X && patch.Y <= area.Y &&
+            patch.X + patch.W >= area.X + area.W && patch.Y + patch.H >= area.Y + area.H;
+
+        // Give the edited side priority. Once it covers the view, reuse this same
+        // serial, budgeted decoder for the negative. Divider moves never request an ROI.
+        var visibleRoi = roi;
+        var comparison = Comparison;
+        bool before = !_showingNegative && comparison is not null && Covers(Patch, roi);
+        if (before && Covers(ComparisonPatch, roi)) return;
+        bool negative = _showingNegative || before;
         // Read on the UI thread, where CurrentFrame is safe to touch, and captured for the
         // background render — the patch must carry the same gain as the preview it lands on.
         double[]? negativeWb = negative ? CurrentNegativeWb() : null;
 
         var previewMargin = _previewMargin;
         FrameParams p = WithDustReviewPreview(WithFinishingComparison(BuildParams()));
+        // NegativePatch skips optical corrections. Keep the aligned overview
+        // in this case rather than placing an undistorted patch over it.
+        if (before && (p.DistortionK1 != 0 || p.EmbeddedLens is { IsUsable: true, HasDistortion: true } ||
+            (LensfunCorrections.IsActive(p) && p.Lensfun!.Distortion is not null))) return;
         PreparedPreviewKey? photoKey = null;
         if (!negative)
         {
@@ -438,12 +453,10 @@ public partial class MainViewModel
             : PhotoPatchPixels(roi, _publishedPhotoSize.W, _publishedPhotoSize.H);
         if (cost > RegionRender.MaxSourcePixels)
         {
-            ClearSharpPatch();
+            if (!before) ClearSharpPatch();
             return;
         }
-        if (Patch is { } existing && existing.X <= roi.X && existing.Y <= roi.Y
-            && existing.X + existing.W >= roi.X + roi.W && existing.Y + existing.H >= roi.Y + roi.H)
-            return;
+        if (!before && Covers(Patch, roi)) return;
 
         // Spend whatever budget the visible area did not use on a WIDER patch. The patch's edge
         // is where the sharp render meets the soft preview, and that seam is visible: zoom out or
@@ -552,7 +565,19 @@ public partial class MainViewModel
             if (tok != _patchToken || cts.IsCancellationRequested || !ReferenceEquals(CurrentFrame, frame)
                 || (photoKey is not null && photoKey != _publishedPreviewKey) || !patchSource.IsCurrent)
             { result?.Image.Dispose(); return; }
-            if (result is not null) { Patch = result; _patchDirty = true; }
+            if (result is null) return;
+            if (before)
+            {
+                if (!ReferenceEquals(comparison, Comparison)) { result.Image.Dispose(); return; }
+                SetComparisonPatch(result);
+            }
+            else
+            {
+                Patch = result;
+                if (!negative && Comparison is not null && Covers(result, visibleRoi))
+                    _patchQueued ??= visibleRoi;
+            }
+            _patchDirty = true;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { StatusText = Loc.T("局部全分辨率渲染失败：") + ex.Message; }

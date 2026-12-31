@@ -122,6 +122,35 @@ public sealed class SplitCropAndDustAlignmentTests
         return buffer;
     }
 
+    [Fact]
+    public async Task Before_after_reuses_the_negative_and_keeps_the_edited_patch_and_histogram()
+    {
+        using var strip = new TestStrip(.15);
+        await strip.Load();
+        var vm = strip.Vm;
+        vm.IsPositiveFilm = false;
+        vm.RotateCw();
+        await vm.ScheduledRenderTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await vm.RequestSharpPatchAsync(new(.4, .4, .2, .2));
+        var positive = Assert.IsType<MainViewModel.SharpPatch>(vm.Patch);
+        var scene = vm.PreviewScene;
+        var histogram = vm.Histogram;
+        var before = Assert.IsType<MainViewModel.NegativeComparison>(vm.PrepareNegativeComparison());
+        vm.SetComparison(before);
+        Assert.Equal(scene!.Size, before.Scene.Size);
+        Assert.Same(before, vm.PrepareNegativeComparison());
+        await vm.RequestSharpPatchAsync(new(.4, .4, .2, .2));
+        var detail = Assert.IsType<MainViewModel.SharpPatch>(vm.ComparisonPatch);
+        Assert.NotSame(positive, detail);
+        await vm.RequestSharpPatchAsync(new(.4, .4, .2, .2));
+        Assert.Same(detail, vm.ComparisonPatch);
+        vm.SetComparison(null);
+        Assert.Null(vm.ComparisonPatch);
+        Assert.Same(scene, vm.PreviewScene);
+        Assert.Same(positive, vm.Patch);
+        Assert.Same(histogram, vm.Histogram);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(.15)]

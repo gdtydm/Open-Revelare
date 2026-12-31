@@ -104,7 +104,9 @@ public static class CpuPresentationCompositor
     internal static PresentationScene ComposePrimitivesInto(
         Half[] destination,
         PresentationScene baseLayer,
-        IReadOnlyList<PresentationRasterPrimitive> rasterPrimitives)
+        IReadOnlyList<PresentationRasterPrimitive> rasterPrimitives,
+        PresentationScene? before = null,
+        int splitColumn = 0)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(baseLayer);
@@ -112,7 +114,22 @@ public static class CpuPresentationCompositor
         if (destination.Length != baseLayer.LinearExtendedSrgbRgba.Length)
             throw new ArgumentException("Destination must match the base layer's component count.", nameof(destination));
 
-        baseLayer.Pixels.CopyTo(destination);
+        if (before is null)
+            baseLayer.Pixels.CopyTo(destination);
+        else
+        {
+            // Both images are already fitted to the same viewport in canonical linear
+            // light. Copy each component once, before drawing the divider and handles.
+            if (before.Size != baseLayer.Size || before.ReferenceWhiteScale != baseLayer.ReferenceWhiteScale)
+                throw new ArgumentException("Comparison layers must share a viewport and reference white.", nameof(before));
+            int stride = baseLayer.Size.Width * 4;
+            int left = Math.Clamp(splitColumn, 0, baseLayer.Size.Width) * 4;
+            for (int i = 0; i < destination.Length; i += stride)
+            {
+                before.Pixels.Slice(i, left).CopyTo(destination.AsSpan(i, left));
+                baseLayer.Pixels.Slice(i + left, stride - left).CopyTo(destination.AsSpan(i + left));
+            }
+        }
         foreach (PresentationRasterPrimitive primitive in rasterPrimitives)
         {
             if (primitive is null)
@@ -124,7 +141,7 @@ public static class CpuPresentationCompositor
             destination,
             baseLayer.Size,
             baseLayer.ReferenceWhiteScale,
-            knownOpaque: baseLayer.IsKnownOpaque);
+            knownOpaque: baseLayer.IsKnownOpaque && (before?.IsKnownOpaque ?? true));
     }
 
     private static void InitializeBase(

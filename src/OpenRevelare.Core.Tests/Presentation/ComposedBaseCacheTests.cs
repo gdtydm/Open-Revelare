@@ -38,6 +38,36 @@ public class ComposedBaseCacheTests
     }
 
     [Fact]
+    public void Dragging_a_split_copies_exact_linear_pixels_without_changing_the_cached_positive()
+    {
+        var cache = new ComposedBaseCache();
+        var preview = new PresentationOverlay(Scene(20, 15, 1.8f), new PixelRect(-4, -5, 50, 40));
+        var patch = new PresentationOverlay(Scene(6, 6, 0.7f), new PixelRect(10, 5, 20, 20));
+        var positive = cache.Compose(Background(), Viewport, [preview, patch], []);
+        var negative = Scene(40, 30, 0.25f);
+        foreach (int x in new[] { 20, 31, 0, 40, 8 })
+        {
+            var result = cache.Compose(Background(), Viewport, [preview, patch], [], negative, x);
+            Assert.True(cache.LastComposeReusedBase);
+            for (int i = 0; i < result.LinearExtendedSrgbRgba.Length; i++)
+            {
+                var expected = i / 4 % Viewport.Width < x ? negative : positive;
+                Assert.Equal(expected.LinearExtendedSrgbRgba[i], result.LinearExtendedSrgbRgba[i]);
+            }
+        }
+        AssertSamePixels(CpuPresentationCompositor.Compose(Background(), Viewport, [preview, patch], []),
+            cache.Compose(Background(), Viewport, [preview, patch], []));
+    }
+
+    [Fact]
+    public void Comparison_rejects_a_mismatched_viewport_or_reference_white()
+    {
+        var cache = new ComposedBaseCache();
+        Assert.Throws<ArgumentException>(() => cache.Compose(Background(), Viewport, [], [], Scene(30, 40, 1), 7));
+        Assert.Throws<ArgumentException>(() => cache.Compose(Background(), Viewport, [], [], Scene(40, 30, 1, 2), 7));
+    }
+
+    [Fact]
     public void Primitive_only_change_reuses_the_base_and_matches_a_fresh_compose()
     {
         var cache = new ComposedBaseCache();

@@ -36,6 +36,7 @@ public partial class MainWindow
     // fitted to the viewport is kept between snapshots, so a crop-handle or straighten-line move
     // re-rasterises only the primitives on top of it. See ComposedBaseCache.
     private readonly ComposedBaseCache _composedBase = new();
+    private ComposedBaseCache? _comparisonBase;
     // Ownership-safe pool of exact-length packed frames: Windows reuses 1 buffer inline,
     // while macOS keeps distinct buffers across worker pack, pending mailbox, and UI upload.
     private readonly PackedPreviewBufferPool _packedFrames = new();
@@ -95,7 +96,10 @@ public partial class MainWindow
             }
 
             if (args.Property.Name == nameof(IPreviewHost.IsPresenterAvailable))
+            {
                 UpdateNoticeStripPlacement();
+                LayoutComparison();
+            }
             RollProgressHost.EnsureAboveNativePreview();
         };
         Opened += (_, _) => QueueWindowsPresentation();
@@ -239,11 +243,17 @@ public partial class MainWindow
             try
             {
                 var trace = RenderTrace.Start();
+                PresentationScene? before = null;
+                if (snapshot.Negative is { } negative)
+                    before = (_comparisonBase ??= new ComposedBaseCache()).Compose(
+                        snapshot.Background, snapshot.ViewportSize, negative, []);
+                else
+                    _comparisonBase = null;
                 PresentationScene finalScene = _composedBase.Compose(
                     snapshot.Background,
                     snapshot.ViewportSize,
                     snapshot.Overlays,
-                    snapshot.Primitives);
+                    snapshot.Primitives, before, snapshot.SplitColumn);
                 long tCompose = trace?.ElapsedMilliseconds ?? 0;
                 var (buffer, releasePacked) = PackPreviewFrame(
                     snapshot.ViewModel, finalScene, snapshot.Contract, _packedFrames);
@@ -408,6 +418,8 @@ public partial class MainWindow
         var overlays = new List<PresentationOverlay>();
         var primitives = new List<PresentationRasterPrimitive>();
         MainViewModel.SharpPatch? sharpPatch = null;
+        PresentationOverlay[]? negative = null;
+        int splitColumn = 0;
 
         // The view model is platform-neutral (§11.1) and therefore tags every scene it builds with
         // the carrier's nominal white. The reference-white policy belongs to the DISPLAY, and this
@@ -471,6 +483,23 @@ public partial class MainWindow
                     clipping.WithReferenceWhiteScale(referenceWhiteScale), imageDestination));
             }
 
+            if (Comparison is { } comparison && ComparisonBounds() is { } bounds)
+            {
+                var overview = new PresentationOverlay(
+                    comparison.Scene.WithReferenceWhiteScale(referenceWhiteScale), imageDestination);
+                if (vm.ComparisonPatch is { } detail &&
+                    MainViewModel.ShouldPresentSharpPatch(vm.ShowClipping, vm.ShowSprocketMask))
+                {
+                    var rect = new PreviewRect(detail.X, detail.Y, detail.W, detail.H);
+                    negative = [overview, new PresentationOverlay(
+                        detail.Scene.WithReferenceWhiteScale(referenceWhiteScale),
+                        RoundUnclipped(geometry.NormalizedToPhysical(rect)))];
+                }
+                else negative = [overview];
+                splitColumn = (int)Math.Round(ComparisonX(bounds) * renderScaling);
+                AddComparisonHandle(primitives, bounds, splitColumn, renderScaling);
+            }
+
             if (_mode == SampleMode.Crop && _cropDraft is { } crop)
                 AddCropPrimitives(primitives, geometry, renderScaling, crop);
             AddTransientSelectionPrimitives(primitives, renderScaling);
@@ -484,7 +513,7 @@ public partial class MainWindow
             background,
             sharpPatch,
             overlays.ToArray(),
-            primitives.ToArray());
+            primitives.ToArray(), negative, splitColumn);
     }
 
     internal static void AddCropPrimitives(List<PresentationRasterPrimitive> primitives,
@@ -895,5 +924,7 @@ public partial class MainWindow
         PresentationScene Background,
         MainViewModel.SharpPatch? SharpPatch,
         IReadOnlyList<PresentationOverlay> Overlays,
-        IReadOnlyList<PresentationRasterPrimitive> Primitives);
+        IReadOnlyList<PresentationRasterPrimitive> Primitives,
+        PresentationOverlay[]? Negative,
+        int SplitColumn);
 }

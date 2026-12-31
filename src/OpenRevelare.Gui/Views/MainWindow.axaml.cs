@@ -283,15 +283,24 @@ public partial class MainWindow : Window
                     if (args.PropertyName is nameof(MainViewModel.CurrentFrame) or
                         nameof(MainViewModel.CanUseFrameVersions) or nameof(MainViewModel.CurrentFrameIdentity))
                         RefreshFrameVersionsPane();
+                    if (Comparison is not null && args.PropertyName is nameof(MainViewModel.CurrentFrame)
+                        or nameof(MainViewModel.IsLibraryMode) or nameof(MainViewModel.IsNegativeFilm)
+                        or nameof(MainViewModel.HasImage))
+                        CloseComparison();
                     if (args.PropertyName == nameof(MainViewModel.HasImage)) UpdateWorkspaceLayout();
                     if (args.PropertyName == nameof(MainViewModel.Histogram))
                         Curves.SetHistogram(vm.Histogram);
                     else if (args.PropertyName == nameof(MainViewModel.PreviewImage))
                         OnPreviewBitmapChanged();
+                    else if (args.PropertyName == nameof(MainViewModel.ComparisonPatch))
+                        LayoutComparison();
                     else if (args.PropertyName is nameof(MainViewModel.Patch) or
                              nameof(MainViewModel.ShowClipping) or
                              nameof(MainViewModel.ShowSprocketMask))
+                    {
                         UpdatePatchLayout();
+                        LayoutComparison();
+                    }
                     if (args.PropertyName is nameof(MainViewModel.IsLibraryMode) or nameof(MainViewModel.ShowRollProgressBanner))
                         UpdateRollProgressPlacement();
                     if (args.PropertyName == nameof(MainViewModel.IsLibraryMode) ||
@@ -702,6 +711,7 @@ public partial class MainWindow : Window
         UpdatePanCursor();
         UpdatePatchLayout();
         RenderCropFrame();
+        LayoutComparison();
         QueueWindowsPresentation();
     }
 
@@ -1040,6 +1050,7 @@ public partial class MainWindow : Window
 
     private void OnPreviewBitmapChanged()
     {
+        if (Comparison is not null) RefreshComparison();
         if (_dustReviewDraft is not null)
             Dispatcher.UIThread.Post(CheckDustReviewGeometry, DispatcherPriority.Background);
         PixelSize size = Vm?.PreviewImage?.PixelSize ?? default;
@@ -1143,6 +1154,7 @@ public partial class MainWindow : Window
 
     private void EnterMode(SampleMode mode, string banner, bool useNegative)
     {
+        CloseComparison();
         EndOverlayGesture();
         if (mode is not (SampleMode.DustAdd or SampleMode.DustErase)) CloseDustToolbar();
         // Arming another tool straight from the crop tool goes through here WITHOUT passing
@@ -1513,7 +1525,8 @@ public partial class MainWindow : Window
         // A bare letter must not fire while the user is typing in 卷注释 / a numeric field.
         bool typing = IsTextEditing(FocusManager?.GetFocusedElement());
 
-        if (e.Key == Key.Escape && IsDustComparing) { EndDustComparison(); e.Handled = true; }
+        if (e.Key == Key.Escape && Comparison is not null) { CloseComparison(); e.Handled = true; }
+        else if (e.Key == Key.Escape && IsDustComparing) { EndDustComparison(); e.Handled = true; }
         else if (e.Key == Key.Escape && _mode == SampleMode.Crop) { CancelCropDraft(); e.Handled = true; }
         else if (e.Key == Key.Escape && IsDustMode)
         { ExitMode(); UpdateDustReviewDisplay(); e.Handled = true; }
@@ -1538,6 +1551,8 @@ public partial class MainWindow : Window
             }
             e.Handled = true;
         }
+        else if (bare && !typing && e.Key == Key.Y && Vm is { HasImage: true, IsNegativeFilm: true, IsLibraryMode: false })
+        { OnComparisonClick(this, e); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.N && img) { ToggleNegative(); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.J && img) { if (Vm is { } v) v.ShowClipping = !v.ShowClipping; e.Handled = true; }
         else if (bare && !typing && (IsDustMode || (DustToolbar.IsVisible && _dustReviewOperation is null)) &&
@@ -1785,6 +1800,7 @@ public partial class MainWindow : Window
 
     private void OnViewNegToggle(object? sender, RoutedEventArgs e)
     {
+        CloseComparison();
         if (sender is ToggleButton { IsChecked: true })
         {
             CloseDustToolbar();

@@ -141,6 +141,8 @@
                                 <ctl:Icon Data="{StaticResource IcoFilm}" />
                             </MenuItem.Icon>
                         </MenuItem>
+                        <MenuItem Header="{i18n:T '去色罩前后对比'}" InputGesture="Y" Click="OnComparisonClick"
+                                  IsVisible="{Binding IsNegativeFilm}" IsEnabled="{Binding HasImage}" />
                         <MenuItem Header="{i18n:T '切换成片前后预览'}" Click="OnToggleFinishingPreviewClick"
                                   IsEnabled="{Binding CanCompareFinishing}" />
                         <Separator />
@@ -583,6 +585,15 @@
                                         <StackPanel Orientation="Horizontal" Spacing="4">
                                             <ctl:Icon Data="{StaticResource IcoFilm}" />
                                             <TextBlock Classes="toolCaption" Text="{Binding OriginalViewLabel}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <ToggleButton Name="CompareSplitBtn" Classes="viewMode" Click="OnComparisonClick"
+                                                  IsVisible="{Binding IsNegativeFilm}" IsEnabled="{Binding HasImage}"
+                                                  AutomationProperties.Name="{i18n:T '去色罩前后对比'}"
+                                                  ToolTip.Tip="{i18n:T '分屏对比（Y）：左侧原始负片，右侧当前成片。左右拖动分界线，双击居中，Esc 退出。'}">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <ctl:Icon Data="{StaticResource IcoCompare}" />
+                                            <TextBlock Classes="toolCaption" Text="{i18n:T '分屏'}" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </ToggleButton>
                                     <ToggleButton Name="QuickCropBtn" Classes="viewMode" Click="OnCropClick" IsEnabled="{Binding HasImage}"
@@ -1081,6 +1092,26 @@
                                          Fill="{x:Static views:PreviewOverlayStyle.DustBrushFillBrush}" />
                             </Canvas>
                         </Grid>
+                        <!-- Outside ZoomGrid so the hit target stays the same size at any zoom.
+                             Native hosts flatten the corresponding scene and handle themselves. -->
+                        <Canvas Name="ComparisonLayer" IsVisible="False">
+                            <Canvas Name="ComparisonPhoto" IsHitTestVisible="False">
+                                <ctl:ColorManagedImage Name="ComparisonImg" Stretch="Fill" />
+                                <ctl:ColorManagedImage Name="ComparisonPatchImg" Stretch="Fill" />
+                            </Canvas>
+                            <Grid Name="ComparisonHandle" Width="44" Background="Transparent" Cursor="SizeWestEast"
+                                  PointerPressed="OnComparisonPressed" PointerMoved="OnComparisonMoved"
+                                  PointerReleased="OnComparisonReleased" PointerCaptureLost="OnComparisonCaptureLost">
+                                <Grid Name="ComparisonGrip">
+                                    <Border Width="3" Background="#55000000" />
+                                    <Border Width="1" Background="White" />
+                                    <Border Height="28" Background="#A020242A" CornerRadius="14">
+                                        <Path Stroke="White" StrokeThickness="1.6" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Data="M 6 0 L 0 6 L 6 12 M 18 0 L 24 6 L 18 12" />
+                                    </Border>
+                                </Grid>
+                            </Grid>
+                        </Canvas>
                     </Grid>
                 </Border>
 

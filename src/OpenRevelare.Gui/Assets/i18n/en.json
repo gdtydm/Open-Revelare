@@ -1,4 +1,7 @@
 {
+  "去色罩前后对比": "Compare negative and positive",
+  "分屏": "Split",
+  "分屏对比（Y）：左侧原始负片，右侧当前成片。左右拖动分界线，双击居中，Esc 退出。": "Split view (Y). Negative on the left, current positive on the right. Drag the divider, double-click to center, or press Esc to exit.",
   "导出不能覆盖原片、工程或参考文件，请选择其他名称或目录。": "Choose a different export name or folder to avoid overwriting a source, project or reference file.",
   "可用内存不足，暂时显示快速预览。": "Available memory is low. Showing the quick preview for now.",
   "直方图使用线性纵轴": "Linear histogram scale",

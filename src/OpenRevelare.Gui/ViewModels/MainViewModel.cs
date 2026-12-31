@@ -2555,9 +2555,54 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         });
     });
 
-    private PreparedPreview PrepareNegativePreview(ImageBuffer neg)
+    private PreparedPreview PrepareNegativePreview(ImageBuffer neg) =>
+        PreparePreview(RenderNegativeView(neg, ForPreview(BuildParams())), ShowClipping);
+
+    // Owned by the view for the duration of a comparison. Do not publish this
+    // through PreviewImage: the histogram, sharp patch and export stay positive.
+    internal sealed record NegativeComparison(ImageBuffer Source, FrameParams Geometry,
+        OpenRevelare.Presentation.PresentationScene Scene, Bitmap Fallback);
+
+    internal NegativeComparison? Comparison { get; private set; }
+    internal SharpPatch? ComparisonPatch { get; private set; }
+
+    internal void SetComparison(NegativeComparison? next)
     {
-        FrameParams parameters = ForPreview(BuildParams());
+        if (ReferenceEquals(Comparison, next)) return;
+        Retire(Comparison?.Fallback);
+        Comparison = next;
+        SetComparisonPatch(null);
+    }
+
+    private void SetComparisonPatch(SharpPatch? patch)
+    {
+        if (ReferenceEquals(ComparisonPatch, patch)) return;
+        Retire(ComparisonPatch?.Image);
+        ComparisonPatch = patch;
+        OnPropertyChanged(nameof(ComparisonPatch));
+        InvalidatePresentation();
+    }
+
+    internal NegativeComparison? PrepareNegativeComparison()
+    {
+        var previous = Comparison;
+        if (_showingNegative || !IsNegativeFilm || _previewLinear is not { } source) return null;
+        FrameParams p = ForPreview(BuildParams());
+        if (previous is { Geometry: var old } && ReferenceEquals(previous.Source, source) &&
+            old.CropRect == p.CropRect && old.Rotation == p.Rotation &&
+            old.QuarterTurns == p.QuarterTurns && old.FlipH == p.FlipH && old.FlipV == p.FlipV &&
+            old.DistortionK1 == p.DistortionK1 && old.LensfunEnabled == p.LensfunEnabled &&
+            old.Lensfun == p.Lensfun && old.EmbeddedLens == p.EmbeddedLens &&
+            old.OutputSpace == p.OutputSpace && old.OutputIntent == p.OutputIntent)
+            return previous;
+
+        var rendered = RenderNegativeView(LensCorrections.ApplyGeometry(source, p), p);
+        var scene = ConvertPreviewScene(rendered);
+        return new NegativeComparison(source, p, scene, BuildFallbackBitmap(rendered, scene));
+    }
+
+    private RenderedFrame RenderNegativeView(ImageBuffer neg, FrameParams parameters)
+    {
         // The buffer is scene-linear ACEScg (pre-inversion). Step 4 takes it to the roll's output
         // space, which is the space BitmapConvert is expecting — applying a bare sRGB gamma here
         // would encode the right curve onto the wrong primaries.
@@ -2587,11 +2632,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         //
         // Never the roll's print-film emulation either: a print stock renders positives.
         NegativeView.ToDisplay(disp.Data, parameters.ResolvedOutputSpace);
-        RenderedFrame rendered = RegionRender.DescribeNegativeViewerPixels(
-            disp,
-            parameters,
-            _colorPipelineVersion);
-        return PreparePreview(rendered, ShowClipping);
+        return RegionRender.DescribeNegativeViewerPixels(disp, parameters, _colorPipelineVersion);
     }
 
     /// <summary>
