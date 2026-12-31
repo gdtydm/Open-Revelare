@@ -129,6 +129,20 @@ internal static class InteractiveHistogramPreview
 
         VerifyOnePublication(() => vm.Saturation += 0.15, "saturation change");
 
+        var initialTile = vm.CurrentFrame!.Thumbnail;
+        vm.BeginInteractive();
+        vm.DMinLevel += .02;
+        WaitUntil(() => vm.InteractiveRenderTask.IsCompleted, "linked density drag");
+        if (!ReferenceEquals(initialTile, vm.CurrentFrame.Thumbnail))
+            throw new InvalidOperationException("The filmstrip refreshed during the density drag");
+        VerifyExportMatch("linked density drag");
+        var currentScene = vm.PreviewScene;
+        vm.EndInteractive();
+        WaitUntil(() => vm.ScheduledRenderTask.IsCompleted, "linked density release");
+        var settledTile = vm.CurrentFrame.Thumbnail;
+        if (settledTile is null || ReferenceEquals(initialTile, settledTile) || !ReferenceEquals(currentScene, vm.PreviewScene))
+            throw new InvalidOperationException("Release should update just the filmstrip after the final preview landed");
+
         foreach (Action adjustment in new Action[]
         {
             () => vm.DMinR += 0.08,
@@ -152,13 +166,16 @@ internal static class InteractiveHistogramPreview
                 throw new InvalidOperationException("Release republished an already current preview");
         }
 
+        var previousTile = vm.CurrentFrame.Thumbnail;
         VerifyOnePublication(() =>
         {
             vm.BeginInteractive();
-            vm.DMaxB -= 0.3;
+            vm.DMaxLevel -= 0.3;
             vm.DMaxB -= 0.1;
             vm.EndInteractive(); // Only the final edit should publish after release.
         }, "rapid edits and release");
+        if (ReferenceEquals(previousTile, vm.CurrentFrame.Thumbnail))
+            throw new InvalidOperationException("A rapid release lost the final density thumbnail");
 
         HistogramData settled = vm.Histogram!;
         vm.AnalysisPlotIndex = 1;

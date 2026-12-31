@@ -342,7 +342,8 @@ public static class Pipeline
     /// Orientation and crop only permute pixels. Straightening interpolates after inversion,
     /// so it still needs the full render. The preparation must match the source and calibration.</summary>
     public static RenderedRegion? RenderManagedNegativePatch(PreparedNegativeFrame negative, FrameParams cal,
-        RegionRender.Roi roi, IColorManagementEngine colorManagement, CancellationToken ct = default)
+        RegionRender.Roi roi, IColorManagementEngine colorManagement, CancellationToken ct = default,
+        bool useDisplayTables = false)
     {
         ImageBuffer input = negative.Pixels;
         if (cal.IsPositiveFilm || cal.Rotation != 0 || cal.OutputIntent == OutputIntent.None
@@ -353,6 +354,12 @@ public static class Pipeline
         int width = rect.X1 - rect.X0, height = rect.Y1 - rect.Y0;
         if ((long)width * height > RegionRender.MaxSourcePixels) return null;
         ct.ThrowIfCancellationRequested();
+        if (useDisplayTables && RenderManagedNegativeDisplayRegion(negative, cal, grid, rect, ct) is { } display)
+        {
+            display = RegionRender.TrimMixerBorder(display, rect, requested);
+            return new(DescribeRenderedPixels(display, cal, ColorPipelineVersion.ManagedV2), realised);
+        }
+
         var patch = new ImageBuffer(width, height).InheritSourceFrom(input);
         bool[]? mask = negative.SprocketMask;
         bool[]? fill = mask is null ? null : new bool[width * height];
@@ -381,6 +388,65 @@ public static class Pipeline
         FinishManaged(patch, fill, cal, colorManagement);
         patch = RegionRender.TrimMixerBorder(patch, rect, requested);
         return new(DescribeRenderedPixels(patch, cal, ColorPipelineVersion.ManagedV2), realised);
+    }
+
+    /// <summary>Render the full managed SDR image from the same density-to-display tables
+    /// as Metal. Orientation and crop only select samples, so the lookup can run directly
+    /// on the displayed grid and skip two full-frame Cineon passes.</summary>
+    public static RenderedFrame? RenderManagedNegativePreviewMaster(PreparedNegativeFrame negative, FrameParams cal,
+        CancellationToken ct)
+    {
+        ImageBuffer input = negative.Pixels;
+        if (cal.IsPositiveFilm || cal.OutputIntent == OutputIntent.None || cal.Rotation != 0
+            || RegionRender.MetalPreviewGridFor(input, cal) is not { } grid)
+            return null;
+        var pixels = RenderManagedNegativeDisplayRegion(negative, cal, grid, (0, 0, grid.Width, grid.Height), ct);
+        return pixels is null ? null : DescribeRenderedPixels(pixels, cal, ColorPipelineVersion.ManagedV2);
+    }
+
+    private static ImageBuffer? RenderManagedNegativeDisplayRegion(PreparedNegativeFrame negative, FrameParams cal,
+        MetalPreviewGrid grid, (int X0, int Y0, int X1, int Y1) bounds, CancellationToken ct)
+    {
+        var target = cal.ResolvedOutputTarget;
+        if (target.IsExtended || !string.IsNullOrWhiteSpace(cal.PrintLut) || !negative.FitsDensityTables
+            || Inversion.BuildDisplayTables(Monochrome.Collapse(cal)) is not { } tables)
+            return null;
+        ct.ThrowIfCancellationRequested();
+        ImageBuffer input = negative.Pixels;
+        int width = bounds.X1 - bounds.X0, height = bounds.Y1 - bounds.Y0;
+        var pixels = new ImageBuffer(width, height).InheritSourceFrom(input);
+        pixels.SourceQuantisationStep = 0;
+        bool[]? mask = negative.SprocketMask;
+        bool[]? fill = mask is null ? null : new bool[pixels.PixelCount];
+        float[] white = [1f];
+        LogEncoding.ToCineon(white);
+        ColorPipeline.CineonToDisplay(white);
+        int origin = grid.Origin + bounds.Y0 * grid.StepY + bounds.X0 * grid.StepX;
+        ParallelSweep.For(0, height, y =>
+        {
+            if (ct.IsCancellationRequested) return;
+            int src = origin + y * grid.StepY;
+            int dst = y * width;
+            for (int x = 0; x < width; x++, src += grid.StepX, dst++)
+            {
+                int i = src * 3, j = dst * 3;
+                if (mask is not null && mask[src])
+                {
+                    fill![dst] = true;
+                    pixels.Data[j] = pixels.Data[j + 1] = pixels.Data[j + 2] = white[0];
+                    continue;
+                }
+                pixels.Data[j] = tables[Inversion.ToIndex(input.Data[i])];
+                pixels.Data[j + 1] = tables[Inversion.LutSize + Inversion.ToIndex(input.Data[i + 1])];
+                pixels.Data[j + 2] = tables[2 * Inversion.LutSize + Inversion.ToIndex(input.Data[i + 2])];
+            }
+        });
+        ct.ThrowIfCancellationRequested();
+        OutputRender.Convert(pixels.Data, ColorPipeline.Working, target.Space, GamutMapping.Desaturate);
+        OutputRender.Encode(pixels.Data, target.Space);
+        ct.ThrowIfCancellationRequested();
+        FinishManagedTarget(pixels, fill, cal, target, curvesPrepared: false);
+        return pixels;
     }
 
     /// <summary>Prepare the shared input to managed curve edits. In SDR this includes light

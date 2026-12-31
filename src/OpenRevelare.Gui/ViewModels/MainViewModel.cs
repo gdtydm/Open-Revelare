@@ -1525,17 +1525,27 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _dMinR;
     [ObservableProperty] private double _dMinG;
     [ObservableProperty] private double _dMinB;
-    partial void OnDMinRChanged(double value) { MarkSlideCalibration(true); InvalidateBaseEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
-    partial void OnDMinGChanged(double value) { MarkSlideCalibration(true); InvalidateBaseEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
-    partial void OnDMinBChanged(double value) { MarkSlideCalibration(true); InvalidateBaseEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
+    partial void OnDMinRChanged(double value) => OnEndpointChannelChanged(shadow: true);
+    partial void OnDMinGChanged(double value) => OnEndpointChannelChanged(shadow: true);
+    partial void OnDMinBChanged(double value) => OnEndpointChannelChanged(shadow: true);
 
     /// <summary>亮端：逐通道白点密度（典型 1.8–2.4）。高光白平衡就是这三个数。</summary>
     [ObservableProperty] private double _dMaxR = 2.0;
     [ObservableProperty] private double _dMaxG = 2.0;
     [ObservableProperty] private double _dMaxB = 2.0;
-    partial void OnDMaxRChanged(double value) { MarkSlideCalibration(false); InvalidateHighlightEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
-    partial void OnDMaxGChanged(double value) { MarkSlideCalibration(false); InvalidateHighlightEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
-    partial void OnDMaxBChanged(double value) { MarkSlideCalibration(false); InvalidateHighlightEndpointDiagnostics(); SyncScalarsFromEndpoints(); ScheduleRender(); }
+    partial void OnDMaxRChanged(double value) => OnEndpointChannelChanged(shadow: false);
+    partial void OnDMaxGChanged(double value) => OnEndpointChannelChanged(shadow: false);
+    partial void OnDMaxBChanged(double value) => OnEndpointChannelChanged(shadow: false);
+
+    private void OnEndpointChannelChanged(bool shadow)
+    {
+        if (_syncingEndpointView) return;
+        MarkSlideCalibration(shadow);
+        if (shadow) InvalidateBaseEndpointDiagnostics();
+        else InvalidateHighlightEndpointDiagnostics();
+        SyncScalarsFromEndpoints();
+        ScheduleRender(endpointEdit: true);
+    }
 
     /// <summary>暗端三个分量的数组视图。同一份数据，不是第二个字段。</summary>
     public double[] DMinPerChannel
@@ -1609,11 +1619,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (_syncingEndpointView) return;
         MarkSlideCalibration(shadow);
         _syncingEndpointView = true;
-        // 三个分量的 setter 各自会 ScheduleRender，而拖动中的渲染是同步的：不压住的话，
-        // 拖一下 D_max 会先画"只有 R 动了"、再画"R G 动了"两帧中间态才画到位——预览
-        // 红蓝乱闪，且每步渲染四遍。压住，三个分量写完再渲染一次。
-        bool wasSuppressed = _suppressRender;
-        _suppressRender = true;
+        // Publish the linked adjustment only after writing all three channels.
         try
         {
             if (shadow)
@@ -1641,12 +1647,8 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 }
             }
         }
-        finally
-        {
-            _syncingEndpointView = false;
-            _suppressRender = wasSuppressed;
-        }
-        ScheduleRender();
+        finally { _syncingEndpointView = false; }
+        ScheduleRender(endpointEdit: true);
     }
 
     /// <summary>六个分量 → 三个标量读数。采样、自动标定、载入工程后都要刷新。</summary>

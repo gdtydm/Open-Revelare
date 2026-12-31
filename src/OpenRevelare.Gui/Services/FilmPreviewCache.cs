@@ -84,6 +84,18 @@ internal sealed class FilmPreviewCache(Func<long?> availableBytes, long byteLimi
         return corrected is null ? null : Pipeline.RenderManagedNegativePatch(corrected, p, roi, cmm, ct);
     }
 
+    internal RenderedFrame? RenderNegativePreviewMaster(WorkingFrame source, FrameParams p,
+        ColorPipelineVersion version, CancellationToken ct, SourceStamp stamp)
+    {
+        if (version != ColorPipelineVersion.ManagedV2 || p.IsPositiveFilm || p.Rotation != 0
+            || p.OutputIntent == OutputIntent.None || p.ResolvedOutputTarget.IsExtended
+            || !string.IsNullOrWhiteSpace(p.PrintLut)) return null;
+        long generation;
+        lock (_gate) generation = _generation;
+        var corrected = PrepareNegative(source, p, stamp, generation, ct, residentPreview: true);
+        return corrected is null ? null : Pipeline.RenderManagedNegativePreviewMaster(corrected, p, ct);
+    }
+
     private RenderedFrame Render(WorkingFrame source, FrameParams parameters, ColorPipelineVersion version,
         IColorManagementEngine cmm, CancellationToken ct, SourceStamp? stamp, int previewEdge, bool allowCurveMetal,
         out (int W, int H)? photoSize)

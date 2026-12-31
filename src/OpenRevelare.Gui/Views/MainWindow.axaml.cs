@@ -1063,8 +1063,13 @@ public partial class MainWindow : Window
         {
             // Same size, new pixels: the zoom/pan state is unchanged, but everything drawn from
             // the letterbox still has to be re-placed against the bitmap that just arrived.
-            Dispatcher.UIThread.Post(() => { UpdatePatchLayout(); RenderCropFrame(); },
-                                     DispatcherPriority.Background);
+            Dispatcher.UIThread.Post(() =>
+            {
+                UpdatePatchLayout();
+                // PresentationRevision already queued the new pixels. Redrawing an inactive
+                // crop overlay would submit the same frame again on native presenters.
+                if (_mode == SampleMode.Crop || CropFrame.IsVisible) RenderCropFrame();
+            }, DispatcherPriority.Background);
         }
         // Every render invalidates the patch (the VM drops it), so re-ask for the new
         // parameters if the view is still zoomed in far enough to want one.

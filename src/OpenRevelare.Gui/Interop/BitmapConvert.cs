@@ -32,6 +32,18 @@ namespace OpenRevelare.Gui.Interop;
 /// </summary>
 public static class BitmapConvert
 {
+    private static readonly Lazy<byte[]> CanonicalToSrgb8 = new(() =>
+    {
+        var bytes = new byte[1 << 16];
+        float[] forward = Srgb.ForwardLut;
+        for (int bits = 0; bits < bytes.Length; bits++)
+        {
+            float linear = (float)BitConverter.UInt16BitsToHalf((ushort)bits);
+            bytes[bits] = To8(forward[Srgb.LutIndex(linear)]);
+        }
+        return bytes;
+    });
+
     /// <summary>Encodes canonical linear extended-sRGB directly into an opaque sRGB bitmap.</summary>
     public static WriteableBitmap FromCanonicalScene(PresentationScene scene)
     {
@@ -67,7 +79,7 @@ public static class BitmapConvert
 
         // The caller keeps storage alive for the complete sweep. Each worker owns disjoint
         // rows. Native-sized arithmetic preserves the framebuffer's stride on every platform.
-        float[] lut = Srgb.ForwardLut;
+        byte[] lut = CanonicalToSrgb8.Value;
         void EncodeRow(int y)
         {
             ReadOnlySpan<Half> rgba = scene.LinearExtendedSrgbRgba.AsSpan();
@@ -75,9 +87,9 @@ public static class BitmapConvert
             int source = y * width * 4;
             for (int x = 0; x < width; x++, source += 4)
             {
-                row[x * 4] = To8(lut[Srgb.LutIndex((float)rgba[source + 2])]);
-                row[x * 4 + 1] = To8(lut[Srgb.LutIndex((float)rgba[source + 1])]);
-                row[x * 4 + 2] = To8(lut[Srgb.LutIndex((float)rgba[source])]);
+                row[x * 4] = lut[BitConverter.HalfToUInt16Bits(rgba[source + 2])];
+                row[x * 4 + 1] = lut[BitConverter.HalfToUInt16Bits(rgba[source + 1])];
+                row[x * 4 + 2] = lut[BitConverter.HalfToUInt16Bits(rgba[source])];
                 row[x * 4 + 3] = 255;
             }
         }

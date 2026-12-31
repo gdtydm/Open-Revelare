@@ -66,7 +66,9 @@ public static class CanonicalPreviewConverter
             var pixels = new Half[checked(size.PixelCount * 4)];
             RunPixels(size.PixelCount, (first, count) =>
                 builtIn.Pack(renderedFrame.Pixels.Data, pixels, first, count));
-            return PresentationScene.FromOwnedPixels(pixels, size, referenceWhiteScale);
+            // The built-in transforms clamp device codes before decoding, use fixed bounded
+            // matrices, and write alpha one. The packed output already satisfies scene invariants.
+            return PresentationScene.FromValidatedOwnedPixels(pixels, size, referenceWhiteScale, knownOpaque: true);
         }
 
         var request = new ColorTransformRequest(
