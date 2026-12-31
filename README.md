@@ -1,299 +1,114 @@
-<p align="center">
-  <img src="docs/assets/logo.png" width="104" alt="OpenRevelare">
-</p>
+<p align="center"><img src="docs/assets/logo.png" width="88" alt="OpenRevelare"></p>
 
-<h1 align="center">OpenRevelare</h1>
+# OpenRevelare for macOS
 
-<p align="center">
-  <img src="src/OpenRevelare.Gui/Assets/branding/contact-sheet-wordmark.png" width="520" alt="OpenRevelare">
-</p>
+用数码相机翻拍或扫描仪正扫得到负片后，可以整卷去色罩、逐张调色，再导出成片。本项目是 [Toshihiko-Lin / Open-Revelare](https://github.com/Toshihiko-Lin/Open-Revelare) 的独立维护分支，基于 [v1.12.3 · bdfd10f](https://github.com/Toshihiko-Lin/Open-Revelare/tree/bdfd10f685770490ad17cd9434aef2e80f8f7739)。原项目提供胶片反转、卷管理、色彩管线与桌面编辑器。本分支重点改进片基识别、胶片颗粒保护、预览与导出一致性，以及 Mac 上的编辑体验。
 
-<p align="center"><b>An open-source digital darkroom for film negatives</b><br>Turn camera-scanned RAW and scanner TIFF files into positives, one roll at a time.</p>
+**本分支只支持 macOS。** 当前发布 Apple Silicon 原生安装包，未提供 Intel Mac 版本。需要 Windows 或 Linux 版本请访问[上游项目](https://github.com/Toshihiko-Lin/Open-Revelare/releases)。
 
-<p align="center">
-  <a href="https://github.com/Toshihiko-Lin/Open-Revelare/releases/latest"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64%20installer-1677ff?style=for-the-badge&logo=windows11&logoColor=white"></a>
-  <a href="https://github.com/Toshihiko-Lin/Open-Revelare/releases/latest"><img alt="Linux x86_64" src="https://img.shields.io/badge/Linux-x86__64%20AppImage-e95420?style=for-the-badge&logo=linux&logoColor=white"></a>
-  <a href="https://github.com/Toshihiko-Lin/Open-Revelare/releases/latest"><img alt="macOS" src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-111111?style=for-the-badge&logo=apple&logoColor=white"></a>
-</p>
+[下载 Apple Silicon 版 DMG](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.1/OpenRevelare-1.12.3.1-arm64.dmg) · [发布说明与 SHA-256](https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.3.1) · [English](README.en.md) · [使用指南](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.md)
 
-<p align="center">
-  <a href="https://github.com/Toshihiko-Lin/Open-Revelare/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Toshihiko-Lin/Open-Revelare?display_name=tag&sort=semver"></a>
-  <a href="https://github.com/Toshihiko-Lin/Open-Revelare/actions/workflows/ci.yml"><img alt="CI build status" src="https://github.com/Toshihiko-Lin/Open-Revelare/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="GNU GPL v3" src="https://img.shields.io/badge/license-GPL--3.0--only-2ea44f.svg"></a>
-</p>
+## 从负片到成片
 
-<p align="center"><a href="#overview">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
+| 翻拍输入 | 反转结果 |
+| --- | --- |
+| ![上游示例中的原始负片](docs/assets/reversal-raw.jpg) | ![上游示例中的反转结果](docs/assets/reversal-after.jpg) |
 
-<p align="center">
-  <a href="#installation">Download</a> · <a href="#workflow">First roll</a> · <a href="#overview">Overview</a> ·
-  <a href="#interface-and-examples">Interface</a> · <a href="#features">Features</a> ·
-  <a href="#documentation">Documentation</a> · <a href="#building-from-source">Build</a> · <a href="#licence-and-third-party-components">Licence</a>
-</p>
+上图沿用上游仓库的工作流示例。下面的色卡由修复前后的代码分别渲染，专门展示本分支对校准偏色的修复。
 
----
+## 安装
 
-## Overview
+1. 下载上方 DMG。应用内含 .NET 运行环境，日常使用无需安装 SDK。
+2. 如需校验，把 DMG 与同一 Release 的 [SHA256SUMS.txt](https://github.com/gdtydm/Open-Revelare/releases/download/v1.12.3.1/SHA256SUMS.txt) 放到同一目录，在该目录执行 `shasum -a 256 -c SHA256SUMS.txt`。校验不通过时请停止安装。
+3. 退出旧版，打开 DMG，将 **OpenRevelare.app** 拖到 **Applications**，推出磁盘映像后从「应用程序」启动。与上游安装包同名，同时保留两版时请先备份旧版。
+4. 该版本采用本地 ad-hoc 签名，未经过 Apple 公证。如果 macOS 拦截首次启动，请在确认下载来源和校验结果后，查看「系统设置 → 隐私与安全性」中的提示。遇到文件损坏或校验错误请重新下载。
 
-New users can start with [Your first roll](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.en.md), also available offline in Help → documentation → First roll.
+本分支的应用更新指向 [gdtydm/Open-Revelare Releases](https://github.com/gdtydm/Open-Revelare/releases)。原项目和可选模型的发布渠道独立维护。
 
-OpenRevelare is a standalone desktop application for photographers who digitise film with a camera or scanner. Import a roll, share its base calibration across frames, make individual edits and export your photographs. No subscription or host photo editor is required.
+## 相比上游做了哪些修改
 
-Colour negatives contain an orange base and dye layers. OpenRevelare linearises the input and removes the base in linear light, white-balances and inverts it in the Cineon log-density domain, then exports a positive.
+### 1. 片边识别和整卷反转
 
-- **Explainable**: base, maximum density and channel-balance parameters have defined meanings.
-- **Reproducible**: settings are stored in a `.ncproj` beside the image; source files remain untouched.
-- **Local-first**: image processing works offline without an account. Update checks and optional model downloads use the network. The inversion pipeline runs in the shared CPU Core; supported Windows/macOS systems can accelerate selected resizing, sharpening and LUT operations on the GPU.
-- **Cross-platform**: C# / .NET 8 + Avalonia for Windows, Linux and macOS.
+- **移除橙色色罩门槛。** 窄片边与宽片边都按亮度分布、边缘连续性、画面边界的亮度变化和采样区 RGB 稳定性判断。各通道无需满足特定大小顺序。支持中性、浅色及偏青、偏绿、偏紫的片基候选。
+- **部分照片没有片边也能整卷处理。** 保留灯板阈值内的亮度众数估计和整卷中位数。能识别到片边时，汇总有效样本并统计相互一致的帧数。没有可用片边时仍可从画面估算，也可手动指定黑端和亮端。
+- **减少误判。** 排除零散亮点、平滑暗角和部分漏光条带。过曝、裁切过紧或形状像片边的画面仍可能干扰自动判断。不要把整卷一致的估计值当作已测得真实片基的保证。
+- **两项反转修复。** 片基众数的二次取样遵守原始灯板阈值。单通道触顶时仅限制该通道，另外两个通道保留测量值。
 
-The application is intended for whole-roll camera-copy and scanning workflows, archival parameters and reproducible reprocessing. HDR editing and export are supported; Linux currently keeps the on-screen preview on an explicitly labelled SDR fallback. It does not provide per-roll colour-chart calibration; use [DiVERE](https://github.com/flipswitchingmonkey/DiVERE) for heritage, commercial-archive or research work that requires it.
+**如何使用**　同卷、同一光源和扫描曝光的底片适合一起处理。先运行「自动（整卷）」，再检查中性区域和暗部。如果扫描店已经裁掉片边，选一张有参考物的照片复核。手动采样时选明亮均匀的未曝光片基，避开齿孔和灯板。整卷都没有清晰参考时可结合画面黑白端微调。已由扫描店反转成正像的文件请避免重复反转。
 
-## Installation
+### 2. 偏色修复对比
 
-Packages are published on [Releases](https://github.com/Toshihiko-Lin/Open-Revelare/releases/latest) with the .NET runtime included.
+两组受控实验分别用 [431877e](https://github.com/gdtydm/Open-Revelare/commit/431877e) 和 [7947548](https://github.com/gdtydm/Open-Revelare/commit/7947548) 的核心库估算片基。每行使用同一份合成负片、同一组亮端密度和 sRGB 编码。观察中间一排灰阶以及下方的暗部渐变。
 
-| Platform | Package | Status and requirements |
-|---|---|---|
-| Windows 10/11 x64 | `setup.exe` | Stable; no additional dependency |
-| Linux x86_64 | `.AppImage` | Beta; glibc ≥ 2.35 |
-| macOS Apple Silicon | `-arm64.dmg` | Beta; macOS 12+, no real-device validation yet |
-| macOS Intel | `-x86_64.dmg` | Beta; macOS 12+, no real-device validation yet |
+| 触发条件 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 灯板与片基亮度接近 | ![修复前，灯板污染片基估计](docs/assets/mac/board-before.png) | ![修复后，灯板被排除](docs/assets/mac/board-after.png) |
+| 红通道触顶 | ![修复前，灰阶偏紫](docs/assets/mac/clip-before.png) | ![修复后，灰阶恢复中性](docs/assets/mac/clip-after.png) |
 
-<details>
-<summary>Platform notes</summary>
+第一组的片基平均透射率为 0.49，灯板为 0.51，分界为 0.50。旧版把蓝通道从 0.220 抬到 0.317，新版恢复到 0.220。第二组的真实参考值为 `1.0 / 0.4 / 0.1`，旧版将绿蓝通道都改成 0.2，新版保留了 0.4 和 0.1。已经剪切的红通道细节仍无法恢复。
 
-- **Windows**: if SmartScreen appears, select **More info → Run anyway**.
-- **macOS**: approve the first launch under **System Settings → Privacy & Security → Open Anyway**, or run:
+### 3. 预览、导出与局部放大
 
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/OpenRevelare.app
-  ```
+- 先处理原始采样点的非线性反转，再缩小正像。预览和导出共用线性光缩放逻辑，减少彩色颗粒、细线和高对比边缘的色差。
+- 放大时核对照片、参数和请求区域，丢弃过期结果。局部 HSL 计算额外读取边缘邻域，再裁回显示范围。
+- 导出读取已经确认的裁切和成片参数。加强了原片保护、文件写入失败处理与工程恢复。
 
-- **Linux**:
+### 4. 颗粒保护、历史与成片对比
 
-  ```bash
-  chmod +x OpenRevelare-*.AppImage && ./OpenRevelare-*.AppImage
-  ```
+- **八色 HSL** 使用 OKLCh 和邻域判断，让连续色块、细线与孤立彩色颗粒获得不同的调整强度。它不会抹除原片颗粒，大幅调色仍可能改变可见噪点。
+- **历史与快照** 按照片保存。在「偏好设置 → 历史记录」中调整每张照片保留的最大步骤数，默认 50 步。命名快照单独保留。
+- **Finishing 对比** 支持临时查看整组成片调整前的效果，导出继续使用已保存的编辑。单模块开关保留数值，关闭的模块在预览和导出中均跳过，再次打开即可恢复。
+- **响应与内存** 加快首帧调度，复用输入、阶段缓存和 Metal 缓冲。根据可用内存回收可重新计算的内容。整卷分析对符合尺寸条件的样本复用缓冲区，最多并行处理 4 帧。
 
-  Add `--appimage-extract-and-run` if the package cannot start directly. Linux currently previews through SDR; HDR editing and export remain available.
+## 性能与画质数据
 
-</details>
+### 片基分析
 
-## Model
+Apple M4 Pro，.NET 8 Release。基线为两处反转修复完成后的工作区，新版加入不依赖片基颜色的识别、有限并行和亮端筛选。每次 12 张 512 × 342 合成分析图，预热 3 次后计时 21 次，共 3 轮，取各轮中位数的中位数。仅计内存中的片基估算，不含文件读取、解码、预览渲染和导出。
 
-| Stage | Scope | Responsibility |
-|---|---|---|
-| **FilmBase** | Whole roll | Base transmittance, maximum density, channel balance and inversion parameters |
-| **SceneBase** | Single frame | Temperature, exposure, contrast, saturation and curves |
+| 12 张一组 | 优化前 | 优化后 | 识别结果 |
+| --- | ---: | ---: | --- |
+| 橙色窄片边 | 4.10 ms | 1.05 ms | 数值一致 |
+| 橙色宽片边 | 9.13 ms | 2.55 ms | 数值一致 |
+| 中性片边 | 136.14 ms | 1.03 ms | 从画面估算改为识别片边 |
+| 青色片边 | 138.11 ms | 1.05 ms | 从画面估算改为识别片边 |
+| 已有灯板阈值 | 4.54 ms | 1.27 ms | 数值一致 |
+| 8 张露边，4 张裁去片边 | 8.90 ms | 2.44 ms | 两版均有 8 张支持 |
+| 全部无片边 | 140.44 ms | 7.08 ms | 数值一致 |
 
-The separation allows physical parameters to be shared across a roll while frame-level edits remain independent.
+中性和青色样本的耗时差异包含识别路径的变化。对没有片边的扫描件，新版先筛选亮端候选，再用原始精度排序。遇到并列边界或异常峰值时恢复完整排序。180 组随机、量化和过曝输入的画面估算结果与原算法相同。
 
-### Principles
+### 预览与导出一致性
 
-1. **The mask is physical**: measure the base; do not replace measurement with visual guessing.
-2. **Density is the computation domain**: the mask is approximately a constant offset, making white balance and inversion predictable.
-3. **Restoration and creation are separate**: FilmBase provides consistency; SceneBase provides expression.
+早期对照使用同一张 6048 × 4008 的 16 位 TIFF，Managed V2、sRGB、GPU 自动、HSL 归零。各版本以自身稳定预览尺寸导出同尺寸的无锐化 TIFF，再比较 RGB 样本。数据来自历史提交，未将不同尺寸当作同画质速度对比。
 
-## Workflow
+| 指标 | 上游 bdfd10f | 本分支 39925ab |
+| --- | ---: | ---: |
+| 比较尺寸 | 1512 × 1002 | 1600 × 1060 |
+| 通道平均绝对差，满量程 65535 | 1831.17 | 0.124 |
+| 任一通道绝对差超过 257 的像素比例 | 55.79% | 0% |
 
-1. **Import** RAW, scanner TIFF or another supported image and enter roll metadata.
-2. **Calibrate the roll**: estimate the base, white balance, shadow endpoint and `d_max`; correct manually when required.
-3. **Apply FilmBase** to the roll or selected frames.
-4. **Edit frames** in SceneBase with temperature, exposure, contrast, saturation and curves.
-5. **Export** TIFF, JPEG, HEIC, linear DNG or scene-linear ACEScg TIFF. Start with an sRGB JPEG for sharing, or a 16-bit TIFF for further editing.
+结果只代表这一组输入和输出设置。显示器 ICC、输出色域、HDR、锐化和有损编码都会影响视觉比较。发布前还在一张 6048 × 4011 的真实负片上验证了单张自动反转，边缘算法优化前后的 1800 × 1194、16 位 sRGB TIFF 逐像素相同。
 
-Changes are written automatically. The `.ncproj` is placed beside the source when that directory is writable; read-only media use the per-user `rolls` fallback shown below.
+## 构建与验证
 
-## Interface and examples
-
-### Cineon calibration
-
-<p align="center"><img src="docs/assets/editor-filmbase.jpg" width="100%" alt="Cineon roll calibration"></p>
-<p align="center"><sub>Roll thumbnails, the current frame and shared physical parameters on one page.</sub></p>
-
-### Display adjustment
-
-<p align="center"><img src="docs/assets/editor-scenebase.jpg" width="100%" alt="Display frame editing"></p>
-<p align="center"><sub>Frame-level creative adjustments without changing FilmBase.</sub></p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/assets/library.jpg" width="100%" alt="Library"></td>
-    <td width="50%"><img src="docs/assets/contactsheet-light.jpg" width="100%" alt="Contact sheet"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Roll management, filtering and project recovery</sub></td>
-    <td align="center"><sub>Full-roll contact sheet with sprocket layout and metadata</sub></td>
-  </tr>
-</table>
-
-### Reversal result
-
-<table>
-  <tr>
-    <td width="33%"><img src="docs/assets/reversal-raw.jpg" width="100%" alt="Camera-copied raw input"></td>
-    <td width="33%"><img src="docs/assets/reversal-nlp.jpg" width="100%" alt="NLP automatic reversal result"></td>
-    <td width="33%"><img src="docs/assets/reversal-after.jpg" width="100%" alt="OpenRevelare reversal result"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Raw input</sub></td>
-    <td align="center"><sub>NLP automatic reversal</sub></td>
-    <td align="center"><sub>OpenRevelare result</sub></td>
-  </tr>
-</table>
-
-## Features
-
-| Category | Capabilities |
-|---|---|
-| Reversal | Cineon density-domain inversion, auto-calibration, narrow-band light decoupling (Path A), black-and-white negatives |
-| Colour | ACEScg workspace; sRGB, Display P3 and Adobe RGB output; exact ICC management; Stage 2 controls |
-| Pre-processing | LCC flat-field, offline Lensfun lens matching, distortion and vignetting correction, sprocket masking and geometry crop in linear light |
-| Auto crop | [135 positive / negative auto crop](docs/auto-crop-135.md): content 3:2 and 35 mm border 37:35 modes, small-angle straightening, one crop scale and pixel ratio across the roll |
-| Workflow | Roll management, roll sync, virtual copies, format presets, 80-step undo/redo, histogram and waveform |
-| Output | 16-bit TIFF, JPEG, 10-bit HEIC, linear DNG, 32-bit float scene-linear ACEScg TIFF and HDR gain-map JPEG; templates, scaling and sharpening |
-| Look / HDR | Cineon-input `.cube` print looks, SDR/HDR roll rendering, HDR limit in stops, HDR contact sheets; direct PQ or Adaptive HDR HEIC (viewer support required) |
-| Reports | Per-frame report of input domain, base source and inversion parameters |
-
-Inputs include DNG, NEF, CR2/CR3, ARW, RAF, RW2, ORF, PEF, IIQ, Hasselblad/Flextight `.fff`, TIFF, and 8-bit JPEG (`.jpg`, `.jpeg`, `.jpe`, `.jfif`), BMP and PNG. HEIC is export-only.
-
-## How it works
-
-Transmittance `T` is converted to log density:
-
-$$D = -\log_{10}(T)$$
-
-The core operations are:
-
-$$T_{norm} = T / T_{base}$$
-
-$$D_{corr}[c] = D[c] \times w_{high}[c] + w_{offset}[c]$$
-
-$$T_{pos} = 10^{\left(\frac{R_{out}}{D_{max}[c]}D[c]-R_{out}\right)}$$
-
-The per-frame pipeline is: linearisation → optical correction → optional light-source decoupling → base removal → density-domain white balance → inversion → output. The application includes the complete derivation under **Help → Operation guide / Technical theory**.
-
-## Data locations
-
-| Content | Windows | Linux / macOS |
-|---|---|---|
-| Settings and roll index | `%APPDATA%\OpenRevelare` | `$XDG_CONFIG_HOME/OpenRevelare/` (default `~/.config`) |
-| Contact-sheet cache | `%LOCALAPPDATA%\OpenRevelare\sheets` | `$XDG_CACHE_HOME/OpenRevelare/sheets/` (default `~/.cache`) |
-| DNG decode cache | `.revelare-cache/` beside the source | Same |
-| Print LUT drop-in folder | `%LOCALAPPDATA%\OpenRevelare\luts` | `$XDG_DATA_HOME/OpenRevelare/luts/` (default `~/.local/share`) |
-| Project file | `.ncproj` beside the source when writable; otherwise `%APPDATA%\OpenRevelare\rolls` | Beside the source when writable; otherwise `$XDG_CONFIG_HOME/OpenRevelare/rolls/` |
-
-Cache locations and limits are configurable. Uninstalling does not remove these data.
-
-## Documentation
-
-- [Epson VueScan scanner DNG](docs/scanner-dng.md): supported layouts, import settings and validation sample.
-
-- [Your first roll](src/OpenRevelare.Gui/Assets/docs/FIRST-ROLL.en.md): import, calibration, editing, export and reopening a project.
-- [Operation guide](src/OpenRevelare.Gui/Assets/docs/GUIDE.en.md): controls and everyday workflows.
-- [Technical theory](src/OpenRevelare.Gui/Assets/docs/THEORY.en.md): the colour and inversion model.
-- [Changelog](CHANGELOG.md): release history and improvements.
-- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.txt).
-
-## Frequently asked questions
-
-**Can I import an 8-bit scan?** Yes. JPEG, BMP and PNG scans use their embedded RGB ICC profile when present and otherwise assume sRGB. Only RGB image data is used, not transparency. For new negative scans, prefer 16-bit-per-channel TIFF to reduce the risk of banding after inversion.
-
-**Do edits change my originals?** No. Edits are stored in `.ncproj` project files. For a complete backup, retain the originals, projects, LUTs and calibration references together; an exported TIFF does not replace them.
-
-**Why does HDR look different in another app?** HDR display depends on the operating system, display and viewer. Linux uses an SDR preview fallback. Check a sample export in your intended viewer before exporting the full roll.
-
-**Is Smart Cast Correction required?** No. Deep-WB is optional and downloaded separately after licence acceptance. Its CC BY-NC-SA 4.0 non-commercial licence differs from the application's GPL licence; review [model licensing](models/README.md) before use.
-
-## Building from source
-
-Requires .NET 8 SDK, Python 3.12+, CMake 3.21+ and a C/C++ toolchain (Visual Studio 2022 C++ on Windows, Xcode command-line tools on macOS, GCC/Clang on Linux). x64 HEIC builds also require NASM 2.13+ on PATH. The first native build downloads checksum-pinned dependencies.
-
-Clone the repository:
+在 Apple Silicon Mac 上安装 .NET 8 SDK、Xcode Command Line Tools、CMake 和 Python 3.12+。首次构建需要联网取得项目锁定的原生依赖。请从同一份源码构建 Metal 库和托管程序。
 
 ```bash
-git clone https://github.com/Toshihiko-Lin/Open-Revelare.git
+git clone --branch finishing-module-comparison https://github.com/gdtydm/Open-Revelare.git
 cd Open-Revelare
-```
-
-Build native dependencies on **Windows (PowerShell)**:
-
-```powershell
-./packaging/lcms/build-windows.ps1
-./packaging/libraw/build-windows.ps1
-python packaging/compute/build.py
-python packaging/heif/build.py
-./packaging/windows/build-win32-presenter.ps1
-```
-
-On **Linux / macOS**:
-
-```bash
 bash packaging/lcms/build-unix.sh
 bash packaging/libraw/build-unix.sh
 python3 packaging/compute/build.py
-python3 packaging/heif/build.py
+MACOSX_DEPLOYMENT_TARGET=11.0 python3 packaging/heif/build.py
+bash packaging/macos/build-macos-presenter.sh
+python3 packaging/ci/verify-native.py osx-arm64
+dotnet test OpenRevelare.sln -c Release
+bash packaging/macos/build-app.sh --arch arm64 --dmg
 ```
 
-Then build, test and run:
+应用在 `publish/OpenRevelare.app`，磁盘映像在 `installer/`。详细流程见 [macOS 打包任务](.github/workflows/release.yml)。可查阅[片基回归测试](src/OpenRevelare.Core.Tests/Core/Calibration/CalibrationConfidenceTests.cs)、[HSL 测试](src/OpenRevelare.Core.Tests/Core/Color/HslMixerTests.cs)和[预览一致性测试](src/OpenRevelare.Tests/Gui/ViewModels/PhotoPreviewParityTests.cs)。
 
-```bash
-dotnet build OpenRevelare.sln -c Release -warnaserror
-dotnet test OpenRevelare.sln -c Release --no-build
-dotnet run --project src/OpenRevelare.Gui -c Release
-```
+## 来源与许可
 
-[LibRaw](packaging/libraw/README.md) · [Little CMS](packaging/lcms/README.md) · [HEIC](packaging/heif/README.md) · [GPU compute](packaging/compute/README.md). See [RELEASE.md](RELEASE.md) for platform packaging and release checks.
-
-CLI example:
-
-```bash
-dotnet run --project src/OpenRevelare.Cli -- -i neg.tiff -o pos.tiff --input-linear --color-space sRGB
-```
-
-`--input-linear` and `--input-srgb` are mutually exclusive input declarations. Legacy `--d-max`,
-`--grade`, `--pivot` and `--scan-exposure-ev` are accepted for old parity scripts but are no-ops;
-the current inversion is controlled by the two calibrated density endpoints and output range.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before development. Calibration experiments are documented in [`docs/calibration/`](docs/calibration/); colour-management decisions are recorded in [`docs/color-management-architecture.md`](docs/color-management-architecture.md).
-
-## Licence and third-party components
-
-The code is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE).
-
-Optional automatic dust detection integrates MIT-licensed engine code from [PURE Neg](https://github.com/easonzhangbin/PURENeg), maintained by easonzhangbin, and its underlying [film-dust engine](https://github.com/magholmes/film-dust) by Magnus Holmes. OpenRevelare uses a pinned revision of its [integration fork](https://github.com/Toshihiko-Lin/PURENeg); component scope, revisions and licence notices are documented in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
-
-Deep-WB is an optional download: accept the license when first using Smart Cast Correction, or run `OpenRevelare.Cli --install-deep-wb`. Default packages do not include model weights. Downloads automatically fall back to the [Gitee mirror](https://gitee.com/Toshihiko-Lin/openrevelare-models/releases/download/deep-wb-v1/net_awb.onnx) if GitHub fails; offline installation is also supported. The ONNX runtime remains bundled.
-
-`models/net_awb.onnx` is the Deep White-Balance Editing model, distributed under **CC BY-NC-SA 4.0** and outside this project's GPL scope. See [models/README.md](models/README.md) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
-
-References include [LightSourceDecouple](https://github.com/karasuyasabou/LightSourceDecouple), [DiVERE](https://github.com/flipswitchingmonkey/DiVERE) and darktable `negadoctor`.
-
-## Project origin and acknowledgements
-
-Special thanks to **[easonzhangbin and the PURE Neg contributors](https://github.com/easonzhangbin/PURENeg)** for sharing the film-cleaning work behind OpenRevelare's automatic dust detection, and to **[Magnus Holmes](https://github.com/magholmes/film-dust)** for the underlying film-dust engine. Visit the original PURE Neg project to explore its complete workflow and support its author.
-
-The project began as a personal film-copying tool. After user feedback and a core rewrite, it was released as a cross-platform open-source project in August 2026. Early development was supported by:
-
-- 豆腐
-- Caramello_焦糖玛奇朵
-- REPEATER000
-- jamais
-- hhd
-
-## Support the project
-
-The project is maintained independently and released under GPL-3.0-only. If it is useful to your workflow, support is welcome:
-
-<p align="center">
-  <img src="docs/assets/donate-wechat.png" width="220" alt="WeChat Pay">
-  <img src="docs/assets/donate-alipay.png" width="220" alt="Alipay">
-</p>
-
-## Limitations and feedback
-
-- No per-roll colour-chart calibration.
-- 8-bit TIFF may show banding in shadows; 16-bit input is recommended.
-- Linux uses an SDR preview fallback; HDR editing and export remain available.
-- macOS native presentation still requires real-device validation; TIFF/CPU rendering remains available.
-
-Report issues through [GitHub Issues](https://github.com/Toshihiko-Lin/Open-Revelare/issues) with the OS version, camera or scanner, input format and error details. Do not upload private originals.
+感谢 [Toshihiko-Lin 与原项目贡献者](https://github.com/Toshihiko-Lin/Open-Revelare/graphs/contributors)。本分支沿用 [GPL-3.0-only](LICENSE)，第三方组件见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。自动除尘相关工作来自 [PURE Neg](https://github.com/easonzhangbin/PURENeg) 和 [film-dust](https://github.com/magholmes/film-dust)。可选 Deep-WB 模型权重未包含在安装包内，单独适用 [模型许可](models/README.md)。

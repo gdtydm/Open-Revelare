@@ -12,35 +12,12 @@ public sealed record UpdateCheckResult(UpdateCheckStatus Status, Updater.UpdateI
 /// running build. Network, parse, and rate-limit failures stay silent so a failed update check
 /// never surfaces as an error.
 ///
-/// TWO MIRRORS, asked at the same time:
-/// <list type="bullet">
-///   <item><b>GitHub Releases</b> — the canonical one.</item>
-///   <item><b>Gitee Releases</b> — the same builds, moved across by hand at release time.</item>
-/// </list>
-/// api.github.com is unreachable from much of mainland China, which is most of this project's
-/// users: on GitHub alone their check does not fail, it hangs and then silently gives up, and
-/// they never hear that a release happened.
-///
-/// BOTH links are handed back, not one. An earlier version raced the two and returned whichever
-/// answered first, preferring GitHub whenever it was done — which meant a reachable GitHub always
-/// won and the Gitee link was unreachable in practice, while users behind the block only saw Gitee
-/// because GitHub had burnt the whole timeout first. Reachability is not something this code can
-/// infer: a proxied GitHub answers the API fine and still cannot serve a release asset. So the
-/// notice offers both and lets the user pick, and <see cref="CheckAsync"/> waits for both.
-///
-/// The two APIs are near enough identical — <c>tag_name</c>, a Markdown <c>body</c>, and an
-/// <c>assets</c> array of name + browser_download_url — that one parser reads both. Gitee tags
-/// are bare ("1.0.0") where GitHub's carry a v ("v1.0.0"), and Gitee dates the release with
-/// <c>created_at</c> rather than <c>published_at</c>; both are handled in <see cref="FromApiAsync"/>.
-///
-/// NOT the version.json manifest. That one still exists and is still what the pre-1.0 Python
-/// build (APP_VERSION 0.8.0) polls, but it carries a single download_url — one Windows installer
-/// for everybody — so it cannot tell a Linux user where their AppImage is. Leave it to the old
-/// app; releases from 1.0.0 on are found through the release APIs above.
+/// The macOS fork uses its own GitHub release feed. The optional upstream
+/// mirror must never supply a different build to a fork installation.
 /// </summary>
 public static partial class Updater
 {
-    public const string Repo = "Toshihiko-Lin/Open-Revelare";
+    public const string Repo = "gdtydm/Open-Revelare";
     public const string LatestReleaseUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{Repo}/releases/latest";
 
@@ -111,16 +88,19 @@ public static partial class Updater
         return await CheckDetailedAsync(currentVersion, http, budget.Token).ConfigureAwait(false);
     }
 
-    internal static async Task<UpdateInfo?> CheckAsync(string currentVersion, HttpClient http, CancellationToken ct = default)
-        => (await CheckDetailedAsync(currentVersion, http, ct).ConfigureAwait(false)).Info;
+    internal static async Task<UpdateInfo?> CheckAsync(string currentVersion, HttpClient http, CancellationToken ct = default, bool useMirror = false)
+        => (await CheckDetailedAsync(currentVersion, http, ct, useMirror).ConfigureAwait(false)).Info;
 
-    internal static async Task<UpdateCheckResult> CheckDetailedAsync(string currentVersion, HttpClient http, CancellationToken ct = default)
+    internal static async Task<UpdateCheckResult> CheckDetailedAsync(string currentVersion, HttpClient http, CancellationToken ct = default, bool useMirror = false)
     {
         if (ct.IsCancellationRequested) return new(UpdateCheckStatus.NetworkUnavailable);
 
         var githubTask = FromGitHubAsync(http, currentVersion, ct);
-        var (reachedGitee, _, gitee) = await FromApiAsync(http, "Gitee", GiteeLatestReleaseUrl, GiteeReleasesPageUrl,
-            currentVersion, ct).ConfigureAwait(false);
+        bool reachedGitee = false;
+        UpdateInfo? gitee = null;
+        if (useMirror)
+            (reachedGitee, _, gitee) = await FromApiAsync(http, "Gitee", GiteeLatestReleaseUrl,
+                GiteeReleasesPageUrl, currentVersion, ct).ConfigureAwait(false);
         var (reachedGitHub, github) = await githubTask.ConfigureAwait(false);
         var merged = Merge(github, gitee);
         return merged is not null ? new(UpdateCheckStatus.UpdateAvailable, merged)

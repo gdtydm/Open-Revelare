@@ -123,7 +123,7 @@ public partial class InfoDialog : Window
     }
 
     public static InfoDialog About() => new InfoDialog(Loc.T("关于 OpenRevelare"),
-        $"OpenRevelare v{Version}\n\n" + Loc.T(
+        $"OpenRevelare v{Version} · macOS\nhttps://github.com/gdtydm/Open-Revelare\n\n" + Loc.T(
         "彩色负片去色罩工具，C# / .NET 8 + Avalonia。\n\n" +
         "自由软件，以 GNU GPL v3 授权发布，随包附有完整许可文本。\n" +
         "源码：https://github.com/Toshihiko-Lin/Open-Revelare\n\n" +

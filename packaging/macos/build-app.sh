@@ -104,22 +104,9 @@ iconutil -c icns "$SET" -o "$APP/Contents/Resources/open-revelare.icns"
 # ── 签名 ───────────────────────────────────────────────────────────────────
 MAIN="$APP/Contents/MacOS/OpenRevelare"
 
-# ⚠ ad-hoc 路线**不做 bundle 级签名**，这是想清楚之后的选择，不是偷懒：
-#
-# · codesign 把 Contents/MacOS 下的所有文件都当嵌套代码，而 .NET 的托管 DLL 是 PE，
-#   于是必然报「code object is not signed at all / In subcomponent: …Contracts.dll」。
-#   这个目录布局改不了——apphost 要求托管 DLL 与可执行文件同目录。
-#   （更阴的是：给 codesign 传 bundle 的**主可执行文件**路径，它会自动升级成签整个
-#   bundle，所以连"只签主程序"都会撞上同一堵墙。v1.0.0 第 2、3 次 CI 都死在这儿。）
-# · **不签也能分发**：.NET SDK 在 macOS 上 publish 时已给 apphost 和自带 dylib 打了
-#   ad-hoc 签名（日志里的 "replacing existing signature" 就是证据），arm64 内核要的
-#   就是这个。同一台机器上的 LightsouceDecouple 三平台 CI 也是这么干的——PyInstaller
-#   出 .app、chmod +x、ditto 打包，全程没有 codesign，实测可分发。
-# · bundle 签名只有公证才需要，而我们不做公证（用户 2026-08-04 决定）。
-#
-# 所以这里只补签随应用分发的原生库（LibRaw bridge 在构建时已 ad-hoc 签名，
-# 这里再兜一次），主可执行文件一个字都不碰。
-echo "==> 签名（$( [ "$SIGN" = "-" ] && echo "ad-hoc：只补签原生库，不签 bundle" || echo "$SIGN" )）"
+# Codesign stores signatures of managed DLLs in extended attributes. Preserve
+# these attributes when copying the app to the image and verify the complete bundle.
+echo "==> 签名 ($SIGN)"
 OPTS=(--force --sign "$SIGN")
 if [ "$SIGN" != "-" ]; then
   # 公证要求 hardened runtime；.NET 需要的三个豁免在 entitlements.plist 里
@@ -134,18 +121,12 @@ while IFS= read -r f; do
   esac
 done < <(find "$APP/Contents/MacOS" -type f)
 
-if [ "$SIGN" != "-" ]; then
-  # Developer ID 路线：公证要求整个 bundle 有签名，这一步必须做。届时若同样撞上
-  # 托管 DLL 那堵墙，再研究把 payload 挪进 Contents/Resources + 启动器的方案。
+if [ "$SIGN" = "-" ]; then
+  codesign --force --deep --sign - "$APP"
+else
   codesign "${OPTS[@]}" "$APP"
-  codesign --verify --deep --strict --verbose=2 "$APP"
 fi
-
-# 自检：只验能验的东西。主可执行文件走 -dv（只显示不校验）——校验同样会升级成 bundle
-# 校验，而我们本来就没签 bundle。libraw 是我们自己塞进去的，它必须有有效签名。
-codesign -v "$APP/Contents/MacOS/libOpenRevelare.Raw.Native.dylib"
-# `| head` 在 set -o pipefail 下会因 SIGPIPE 把整条流水线判成失败（141），加 || true
-codesign -dv "$MAIN" 2>&1 | head -3 || true
+codesign --verify --deep --strict --verbose=1 "$APP"
 
 # ── dmg ────────────────────────────────────────────────────────────────────
 # 文件名里的架构写 arm64 / x86_64，不是 RID 里的 x64：客户端更新器按这两个词挑包
@@ -156,7 +137,8 @@ if [ "$MAKE_DMG" = 1 ]; then
   echo "==> 生成 dmg"
   mkdir -p "$ROOT/installer"
   STAGE="$TMP/dmg"; mkdir -p "$STAGE"
-  cp -a "$APP" "$STAGE/"
+  ditto "$APP" "$STAGE/OpenRevelare.app"
+  codesign --verify --deep --strict "$STAGE/OpenRevelare.app"
   ln -s /Applications "$STAGE/Applications"       # 拖进去即安装
   rm -f "$DMG"
   hdiutil create -volname "OpenRevelare $VERSION" -srcfolder "$STAGE" \
@@ -183,10 +165,7 @@ if [ "$MAKE_DMG" = 1 ]; then echo "         $DMG"; fi
 if [ "$SIGN" = "-" ]; then
   cat <<'EOF'
 
-⚠ ad-hoc 签名（本项目不买 Apple Developer Program，刻意如此），Gatekeeper 会拦。
-  下载页必须原样带上这段，两条二选一，新旧系统都有效：
-    1. xattr -dr com.apple.quarantine /Applications/OpenRevelare.app
-    2. 双击一次被拦后 → 系统设置 → 隐私与安全性 → 仍要打开
-  别只写「右键 → 打开」：macOS 15 (Sequoia) 起 Apple 取消了这个绕过入口。
+本地签名版本未经 Apple 公证。首次打开前请核对发布来源和 SHA256SUMS.txt。
+若 macOS 拦截，请在系统设置的隐私与安全性中查看提示。
 EOF
 fi

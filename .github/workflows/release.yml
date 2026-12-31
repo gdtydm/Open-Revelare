@@ -1,328 +1,51 @@
-name: release
+name: macOS release build
 
-# 打 tag 就出三个平台四个包（mac 分 arm64 / Intel），收进一个 draft release 里等人工写说明后再发布。
-#   git tag v1.0.0 && git push origin v1.0.0
-# 也可以在 Actions 页面手动跑（workflow_dispatch），那种情况下只上传构建产物、不建 release。
-#
-# 原生依赖复用 main 预热的缓存，源码或 runner 镜像改变时自动重编。
-# 应用和安装包仍只在 tag 或手动触发时构建。
-
+# A maintainer verifies the mounted image before publishing it to GitHub Releases.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-env:
-  DOTNET_VERSION: '8.0.x'
-  DOTNET_NOLOGO: 'true'
-  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  contents: read
 
 jobs:
-  # 发版前的两道闸：版本号对不对，回归测试过不过。
-  #
-  # tag 与 csproj 的 <Version> 必须一致 —— 这两处对不上，发出去的包就会带错版本号，
-  # 而更新检测是按版本号比较的。先失败在这里，比失败在用户机器上便宜得多。
-  #
-  # 回归测试同理，而且更要紧：三个平台的打包 job 都 needs: guard，所以测试一红，
-  # 三个包一个都不会打出来。一次发版把回归 bug 带给全部用户的代价，远高于这十秒。
-  guard:
-    runs-on: ubuntu-22.04
-    outputs:
-      version: ${{ steps.v.outputs.version }}
+  macos:
+    runs-on: macos-15
+    env:
+      DOTNET_NOLOGO: 'true'
+      RID: osx-arm64
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s packaging/ci -p "test_*.py" -v
-      - run: python3 packaging/ci/check-complexity-watermarks.py
-      - run: python3 packaging/ci/check-repo-assets.py
-      - run: python3 packaging/ci/verify-release-manifest.py --check-schema
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Restore or build native dependencies
+      - name: Build Apple Silicon native libraries
         uses: ./.github/actions/build-native
-      - name: 回归测试
-        run: dotnet test OpenRevelare.sln -c Release --nologo
-      - id: v
-        shell: bash
-        run: |
-          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' \
-            src/OpenRevelare.Gui/OpenRevelare.Gui.csproj | head -1)
-          [ -n "$version" ] || { echo "读不到 csproj 的 <Version>"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "csproj 版本：$version"
-          installer_version=$(sed -n 's/^#define MyAppVersion "\([^"]*\)"/\1/p' open-revelare.iss | tr -d '\r')
-          [ "$installer_version" = "$version" ] || {
-            echo "::error::Windows installer ($installer_version) 与 csproj ($version) 不一致"; exit 1; }
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            tag="${GITHUB_REF_NAME#v}"
-            [ "$tag" = "$version" ] || {
-              echo "::error::tag ($tag) 与 csproj 的 <Version> ($version) 不一致"; exit 1; }
-          fi
-
-  windows:
-    needs: guard
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: Restore or build native dependencies
-        uses: ./.github/actions/build-native
-      - name: 构建可重复 Win32 presenter
-        shell: pwsh
-        run: ./packaging/windows/build-win32-presenter.ps1
-      - name: Windows presenter contract tests
-        shell: pwsh
-        run: dotnet test src/OpenRevelare.Presentation.Win32.Tests -c Release --nologo
-      - name: publish
-        shell: pwsh
-        run: |
-          dotnet publish src/OpenRevelare.Gui -c Release -r win-x64 --self-contained true -o publish/win-x64
-          if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（$LASTEXITCODE）" }
-          python packaging/ci/stage-native.py publish/win-x64 --rid win-x64
-          if ($LASTEXITCODE -ne 0) { throw "Native asset staging failed ($LASTEXITCODE)" }
-          ./packaging/windows/verify-win32-presenter.ps1 -Directory publish/win-x64 -RepositoryRoot $PWD
-          ./packaging/windows/smoke-win32-presenter.ps1 -Directory publish/win-x64
-      - name: 验证可选模型发布内容
-        shell: pwsh
-        run: |
-          python packaging/ci/verify-optional-models.py publish/win-x64 --rid win-x64
-          if ($LASTEXITCODE -ne 0) { throw "Optional-model verification failed ($LASTEXITCODE)" }
-          python packaging/ci/verify-release-manifest.py publish/win-x64 --rid win-x64
-          if ($LASTEXITCODE -ne 0) { throw "Release manifest verification failed ($LASTEXITCODE)" }
-      - name: Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-          # 固定路径优先；choco 也会往 PATH 放一个 ISCC shim，留作后备，
-          # 免得哪天 Inno 7 换了目录名就整条发版链断掉。
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { $iscc = (Get-Command ISCC).Source }
-          & $iscc open-revelare.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-      - name: Windows installer contents check
-        shell: pwsh
-        run: |
-          $setups = @(Get-ChildItem -LiteralPath installer -Filter "OpenRevelare-*-setup.exe" -File)
-          if ($setups.Count -ne 1) { throw "Expected exactly one Windows setup, got $($setups.Count)" }
-          $installed = Join-Path $env:RUNNER_TEMP "openrevelare-installed"
-          $arguments = @(
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CURRENTUSER",
-            "/DIR=`"$installed`"")
-          # setup.exe / unins000.exe 是 GUI 子系统程序：`&` 调用不等它结束，$LASTEXITCODE
-          # 也不会被设置（为 $null，于是 -ne 0 恒真）。必须 Start-Process -Wait 拿 ExitCode。
-          $setup = Start-Process -FilePath $setups[0].FullName -ArgumentList $arguments -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "Silent setup failed ($($setup.ExitCode))" }
-          ./packaging/windows/verify-win32-presenter.ps1 -Directory $installed -RepositoryRoot $PWD
-          ./packaging/windows/smoke-win32-presenter.ps1 -Directory $installed
-          if (-not (Test-Path -LiteralPath (Join-Path $installed "OpenRevelare.exe"))) { throw "Installed app executable is missing" }
-          if (-not (Test-Path -LiteralPath (Join-Path $installed "lcms2.dll"))) { throw "Installed Little CMS is missing" }
-          if (-not (Test-Path -LiteralPath (Join-Path $installed "lcms2.manifest.json"))) { throw "Installed Little CMS manifest is missing" }
-          python packaging/ci/verify-optional-models.py $installed --rid win-x64
-          if ($LASTEXITCODE -ne 0) { throw "安装包可选模型检查失败" }
-          python packaging/ci/verify-release-manifest.py $installed --rid win-x64
-          if ($LASTEXITCODE -ne 0) { throw "Installed release manifest verification failed ($LASTEXITCODE)" }
-          $uninstaller = Join-Path $installed "unins000.exe"
-          if (-not (Test-Path -LiteralPath $uninstaller)) { throw "Installed uninstaller is missing" }
-          $unins = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
-          if ($unins.ExitCode -ne 0) { throw "Installer-check uninstall failed ($($unins.ExitCode))" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: installer/*.exe
-          if-no-files-found: error
-
-  linux:
-    needs: guard
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: Restore or build native dependencies
-        uses: ./.github/actions/build-native
-      - name: 取 appimagetool 与静态 runtime
-        run: |
-          mkdir -p tools
-          curl -fL --retry 3 -o tools/appimagetool-x86_64.AppImage \
-            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x tools/appimagetool-x86_64.AppImage
-          curl -fL --retry 3 -o tools/runtime-x86_64 \
-            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-      - name: Publish and stage native assets
-        run: |
-          dotnet publish src/OpenRevelare.Gui -c Release -r linux-x64 --self-contained true -o publish/linux-x64
-          python3 packaging/ci/stage-native.py publish/linux-x64 --rid linux-x64
-      - name: 验证可选模型发布内容
-        run: |
-          python3 packaging/ci/verify-optional-models.py publish/linux-x64 --rid linux-x64
-          python3 packaging/ci/verify-release-manifest.py publish/linux-x64 --rid linux-x64
-      - name: 打 AppImage
-        run: ./packaging/linux/build-appimage.sh --no-publish
-      - name: AppImage 装配自检
-        run: |
-          python3 packaging/ci/verify-optional-models.py publish/OpenRevelare.AppDir/usr/bin --rid linux-x64
-          python3 packaging/ci/verify-release-manifest.py publish/OpenRevelare.AppDir/usr/bin --rid linux-x64
-          python3 packaging/ci/stage-native.py publish/OpenRevelare.AppDir/usr/bin --rid linux-x64 --verify-only
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: installer/*.AppImage
-          if-no-files-found: error
-
-  # **Apple Silicon 与 Intel 各出一个包**（用户 2026-09-13 决定，推翻 2026-08-04 的
-  # "只出 arm64"）。Intel 用户拿 arm64 包走不了 Rosetta（Rosetta 只能反过来：x64 包在
-  # arm64 上跑），所以 Intel 包不能省。代价：Intel runner 是 macOS ×10 倍率里最贵的一格
-  # （约 80 计费分钟/次），公开仓库不计费，但仍只挂在 tag 上，别挂 push。
-  #
-  # 两格共用同一套步骤：三个 packaging 脚本都按 uname 自己认架构、写进 native/osx-<arch>/，
-  # 只有 dotnet publish 的 -r 与产物名要带 RID / 架构，从 matrix 取。
-  #
-  # `macos-15-intel` 是 GitHub 最后一代 x86_64 镜像，**2027-08 下线**，之后 Actions 不再
-  # 提供 Intel runner —— 到时候 Intel 包要么停出、要么自架 runner，这是个已知的截止日。
-  macos:
-    needs: guard
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-latest,   rid: osx-arm64, arch: arm64 }   # Apple Silicon
-          - { runner: macos-15-intel, rid: osx-x64,   arch: x86_64 }  # Intel，见上
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-      - name: 图标矢量渲染依赖
-        # librsvg 只为把 app.svg 渲成 1024 母版；没有它脚本会拿 512 的 png 放大，
-        # @2x 那两档会糊一点。仅安装预编译 bottle，避免 Intel runner 从源码编译 Rust/Cairo 卡死。
-        timeout-minutes: 5
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+      - run: ./packaging/macos/build-macos-presenter.sh
+      - run: dotnet test OpenRevelare.sln -c Release --nologo
+      - name: Publish and check native dependencies
         run: |
-          if ! command -v rsvg-convert >/dev/null 2>&1; then
-            brew install --force-bottle librsvg || echo "::warning::未找到 librsvg 预编译 bottle，将回退使用 512px PNG 母版"
-          fi
-      # HDR/EDR 预览的原生半边。产物与 libraw 同路：native/osx-<arch>/*.dylib → publish →
-      # Contents/MacOS。缺了它程序照跑，只是预览退回 Avalonia 的 SDR 位图，徽章报 emergency ——
-      # 正是 2026-09-13 之前每个 mac 发布件的实际状态。运行时行为（D-012 / D-026 四项）
-      # 未经真机验证，用户 2026-09-13 决定按可用发布。
-      - name: 编 macOS 原生 presenter
-        run: ./packaging/macos/build-macos-presenter.sh
-      # 显示/导出色彩管理继续使用独立的固定 Little CMS 共享库。
-      - name: Restore or build native dependencies
-        uses: ./.github/actions/build-native
-      - name: Regression tests on macOS ${{ matrix.arch }}
-        run: dotnet test OpenRevelare.sln -c Release --nologo
-      - name: Publish and stage native assets
-        run: |
-          RID=${{ matrix.rid }}
           dotnet publish src/OpenRevelare.Gui -c Release -r "$RID" --self-contained true -o "publish/$RID"
           python3 packaging/ci/stage-native.py "publish/$RID" --rid "$RID"
-      - name: 验证可选模型发布内容
+          python3 packaging/ci/verify-optional-models.py "publish/$RID" --rid "$RID"
+          python3 packaging/ci/verify-release-manifest.py "publish/$RID" --rid "$RID"
+      - name: Build DMG and verify the mounted app
         run: |
-          python3 packaging/ci/verify-optional-models.py publish/${{ matrix.rid }} --rid ${{ matrix.rid }}
-          python3 packaging/ci/verify-release-manifest.py publish/${{ matrix.rid }} --rid ${{ matrix.rid }}
-      - name: 打 .app / .dmg（ad-hoc 签名）
-        # ad-hoc 是**定下来的路线**，不是临时凑合：用户 2026-08-04 决定不买 Apple
-        # Developer Program（99 美元/年）。代价是用户首次打开要自己绕 Gatekeeper，
-        # 所以 release 正文里那段说明不能删。脚本的 --sign/--notarize 保留着，
-        # 哪天真买了证书直接能用。
-        run: ./packaging/macos/build-app.sh --no-publish --dmg
-      - name: .app 装配自检
-        run: |
-          python3 packaging/ci/verify-optional-models.py publish/OpenRevelare.app/Contents/MacOS --rid ${{ matrix.rid }}
-          python3 packaging/ci/verify-release-manifest.py publish/OpenRevelare.app/Contents/MacOS --rid ${{ matrix.rid }}
-          # Ad-hoc signing changes Mach-O hashes. Check parity before signing and verify the signed layout here.
-          python3 packaging/ci/stage-native.py publish/OpenRevelare.app/Contents/MacOS --rid ${{ matrix.rid }} --verify-only --skip-hash
-          codesign -v publish/OpenRevelare.app/Contents/MacOS/liblcms2.2.dylib
-          otool -D publish/OpenRevelare.app/Contents/MacOS/liblcms2.2.dylib | grep -F '@loader_path/liblcms2.2.dylib'
-          P=publish/OpenRevelare.app/Contents/MacOS/libOpenRevelare.Presentation.MacOS.Native.dylib
-          codesign -v "$P"
-          otool -D "$P" | grep -F '@loader_path/libOpenRevelare.Presentation.MacOS.Native.dylib'
-          # 架构闸门：进包的每个 Mach-O 都得是本格的架构，dmg 名字也得带对（客户端更新器按
-          # 文件名里的 arm64 / x86_64 挑包，见 Updater.PlatformAssetUrl）。
-          for f in publish/OpenRevelare.app/Contents/MacOS/OpenRevelare \
-                   publish/OpenRevelare.app/Contents/MacOS/libOpenRevelare.Raw.Native.dylib \
-                   publish/OpenRevelare.app/Contents/MacOS/liblcms2.2.dylib "$P"; do
-            lipo -archs "$f" | tr ' ' '\n' | grep -qx '${{ matrix.arch }}' \
-              || { echo "$f 的架构是 [$(lipo -archs "$f")]，不是 ${{ matrix.arch }}"; exit 1; }
-          done
-          ls installer/OpenRevelare-*-${{ matrix.arch }}.dmg
+          ./packaging/macos/build-app.sh --arch arm64 --no-publish --dmg
+          cd installer
+          dmg=(OpenRevelare-*-arm64.dmg)
+          hdiutil verify "${dmg[0]}"
+          mount=$(mktemp -d)
+          hdiutil attach "${dmg[0]}" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --deep --strict "$mount/OpenRevelare.app"
+          test -L "$mount/Applications"
+          shasum -a 256 "${dmg[0]}" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
-          path: installer/*.dmg
+          name: OpenRevelare-macOS-arm64
+          path: |
+            installer/*.dmg
+            installer/SHA256SUMS.txt
           if-no-files-found: error
-
-  release:
-    needs: [guard, windows, linux, macos]
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-      - name: 生成 SHA-256 校验文件
-        shell: bash
-        run: |
-          (
-            cd dist
-            find . -type f ! -name 'SHA256SUMS.txt' -printf '%f\t%p\n' | LC_ALL=C sort | while IFS=$'\t' read -r name rel; do
-              sha256sum "$rel" | awk -v name="$name" '{print $1 "  " name}'
-            done
-          ) > dist/SHA256SUMS.txt
-          test -s dist/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt 生成失败"; exit 1; }
-          cat dist/SHA256SUMS.txt
-      - name: 创建或更新 draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          V: ${{ needs.guard.outputs.version }}
-        run: |
-          find dist -type f | sort
-          # 正文用 --notes-file 而不是 --notes：内容里有反引号、引号和换行，
-          # 塞进命令行迟早被 shell 或 YAML 咬一口（已经咬过一次）。
-          awk -v heading="## v$V（" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## / { exit }
-            found { print }
-          ' CHANGELOG.md > notes.md
-          test -s notes.md || { echo "::error::CHANGELOG.md 缺少 v$V 的发布说明"; exit 1; }
-          cat >> notes.md <<'MD'
-
-          ---
-
-          macOS / Linux 为 **Beta**，欢迎回报问题。
-
-          ### macOS 首次打开
-
-          本软件未经 Apple 公证，系统会提示「已损坏」或「无法验证开发者」——**不是文件损坏**。
-          拖进「应用程序」后任选一种：
-
-          1. 终端执行 `xattr -dr com.apple.quarantine /Applications/OpenRevelare.app`
-          2. 双击一次被拦后 → 系统设置 → 隐私与安全性 → 「仍要打开」
-
-          （macOS 15 起「右键 → 打开」这个入口已被 Apple 取消，请用上面两条。）
-          MD
-          # draft：网盘镜像链接要人工补，version.json 也得等链接定了才能推。
-          mapfile -t assets < <(find dist -type f | sort)
-          existing=$(gh release view "v$V" --repo "$GITHUB_REPOSITORY" \
-            --json isDraft --jq .isDraft 2>/dev/null || true)
-          if [ -n "$existing" ]; then
-            [ "$existing" = "true" ] || {
-              echo "::error::v$V 已发布，不能用草稿构建覆盖"; exit 1; }
-            gh release upload "v$V" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-            gh release edit "v$V" --repo "$GITHUB_REPOSITORY" \
-              --title "OpenRevelare v$V" --notes-file notes.md
-          else
-            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft \
-              --title "OpenRevelare v$V" --notes-file notes.md "${assets[@]}"
-          fi

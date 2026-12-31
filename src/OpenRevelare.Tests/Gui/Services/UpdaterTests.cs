@@ -11,6 +11,20 @@ namespace OpenRevelare.Tests;
 
 public sealed class UpdaterTests : IDisposable
 {
+    [Fact]
+    public async Task Fork_updates_only_query_the_fork_and_compare_the_fourth_component()
+    {
+        var urls = new List<string>();
+        using var http = Client((request, _) =>
+        {
+            urls.Add(request.RequestUri!.AbsoluteUri);
+            return Release("1.12.3.2", false, false);
+        });
+        var result = await Updater.CheckDetailedAsync("1.12.3.1", http);
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.Equal("https://api.github.com/repos/gdtydm/Open-Revelare/releases/latest", Assert.Single(urls));
+    }
+
     [Theory]
     [InlineData("failed", UpdateCheckStatus.NetworkUnavailable)]
     [InlineData("gitee", UpdateCheckStatus.UpToDate)]
@@ -30,7 +44,7 @@ public sealed class UpdaterTests : IDisposable
             }
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         });
-        var result = await Updater.CheckDetailedAsync("1.0.0", http);
+        var result = await Updater.CheckDetailedAsync("1.0.0", http, useMirror: true);
         Assert.Equal(expected, result.Status);
         Assert.Equal(expected == UpdateCheckStatus.UpdateAvailable, result.Info is not null);
     }
@@ -110,7 +124,7 @@ public sealed class UpdaterTests : IDisposable
             ? Release("v2.0.0", githubHasAsset, githubHasChecksum)
             : Release(giteeVersion, hasAsset: true, hasChecksum: true));
 
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.Equal("2.0.0", info.Version);
         Assert.Equal("2026-12-10", info.ReleaseDate);
         Assert.Equal("What's new", info.Changelog);
@@ -127,7 +141,7 @@ public sealed class UpdaterTests : IDisposable
         using var http = Client((request, _) => request.RequestUri!.Host == "api.github.com"
             ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
             : Release("2.0.0", hasAsset: true, hasChecksum: true));
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.Equal("Gitee", info.PrimarySource!.Name);
         Assert.True(info.CanAutoUpdate);
         Assert.False(info.HasMirrorAutoUpdate);
@@ -140,7 +154,7 @@ public sealed class UpdaterTests : IDisposable
             ? Release("v2.0.0", hasAsset: true, hasChecksum: true, host: "github.com")
             : Release("2.0.0", hasAsset: true, hasChecksum: false, host: "gitee.com"));
 
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.True(info.CanAutoUpdate);
         Assert.True(info.HasMirrorAutoUpdate);
         Assert.Equal("https://github.com/sums", info.PrimarySource!.ChecksumUrl);
@@ -176,7 +190,7 @@ public sealed class UpdaterTests : IDisposable
             return uri.AbsoluteUri == Updater.ReleasesPageUrl ? LatestRedirect(followedRedirect) : PlatformManifest();
         });
 
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.Equal(new[] { (HttpMethod.Head, Updater.ReleasesPageUrl), (HttpMethod.Get, GitHubManifestUrl) }, webRequests);
         Assert.Equal("2.0.0", info.Version);
         Assert.Equal("2026-12-10", info.ReleaseDate);
@@ -214,7 +228,7 @@ public sealed class UpdaterTests : IDisposable
             _ => throw new HttpRequestException("Gitee unreachable"),
         });
 
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.Equal("2.0.0", info.Version);
         Assert.Equal("GitHub", info.PrimarySource!.Name);
         Assert.Equal(GitHubManifestUrl, info.PrimarySource.ChecksumUrl);
@@ -244,7 +258,7 @@ public sealed class UpdaterTests : IDisposable
             }
         });
 
-        var info = await Updater.CheckAsync("1.0.0", http);
+        var info = await Updater.CheckAsync("1.0.0", http, useMirror: true);
         Assert.Equal(0, webRequests);
         if (!expectedUpdate) Assert.Null(info);
         else Assert.False(Assert.IsType<Updater.UpdateInfo>(info).CanAutoUpdate);
@@ -282,7 +296,7 @@ public sealed class UpdaterTests : IDisposable
             _ => Release("2.0.0", hasAsset: true, hasChecksum: giteeHasChecksum, host: "gitee.com"),
         });
 
-        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http));
+        var info = Assert.IsType<Updater.UpdateInfo>(await Updater.CheckAsync("1.0.0", http, useMirror: true));
         Assert.Equal("2.0.0", info.Version);
         Assert.Equal(GitHubTagPage, info.DownloadUrl);
         Assert.Equal(GitHubTagPage, info.PrimarySource!.PageUrl);
@@ -294,22 +308,22 @@ public sealed class UpdaterTests : IDisposable
     }
 
     [Theory]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1", "v1.12.1")]
-    [InlineData("http://GITHUB.com/TOSHIHIKO-LIN/Open-Revelare/releases/tag/V1.12.1/", "V1.12.1")]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.2.3%2Bhotfix", "v1.2.3+hotfix")]
-    [InlineData("https://example.test/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1", "v1.12.1")]
+    [InlineData("http://GITHUB.com/GDTYDM/Open-Revelare/releases/tag/V1.12.1/", "V1.12.1")]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.2.3%2Bhotfix", "v1.2.3+hotfix")]
+    [InlineData("https://example.test/gdtydm/Open-Revelare/releases/tag/v1.12.1", null)]
     [InlineData("https://github.com/other/Open-Revelare/releases/tag/v1.12.1", null)]
-    [InlineData("ftp://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1", null)]
+    [InlineData("ftp://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1", null)]
     [InlineData(Updater.ReleasesPageUrl, null)]
-    [InlineData("/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/latest", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/../tag/v1.12.1", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1%2e%2e2", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1/extra", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1%2Fextra", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1%3Fextra", null)]
-    [InlineData("https://github.com/Toshihiko-Lin/Open-Revelare/releases/tag/v1.12.1%23extra", null)]
+    [InlineData("/gdtydm/Open-Revelare/releases/tag/v1.12.1", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/latest", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/../tag/v1.12.1", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1%2e%2e2", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1/extra", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1%2Fextra", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1%3Fextra", null)]
+    [InlineData("https://github.com/gdtydm/Open-Revelare/releases/tag/v1.12.1%23extra", null)]
     [InlineData(null, null)]
     public void Extracts_only_safe_tags_from_the_canonical_release_page(string? url, string? expected)
     {
