@@ -69,7 +69,8 @@ public sealed partial class RollFrame : ObservableObject
         || Params.DMaxPerChannel.Any(v => Math.Abs(v - 2.0) > 1e-6);
 
     public bool HasSceneEdits =>
-        Params.WbGains.Any(v => Math.Abs(v - 1.0) > 1e-6)
+        Params.BypassedFinishingModules != FinishingModule.None
+        || Params.WbGains.Any(v => Math.Abs(v - 1.0) > 1e-6)
         || Math.Abs(Params.ExposureEv) > 1e-6
         || Math.Abs(Params.BlackPoint) > 1e-6
         || Math.Abs(Params.WhitePoint - 1.0) > 1e-6
@@ -124,6 +125,7 @@ public sealed partial class RollFrame : ObservableObject
     /// <summary>Reset every Stage-2 (SceneBase) field of <paramref name="p"/> to its neutral default.</summary>
     public static void ResetScene(FrameParams p)
     {
+        p.BypassedFinishingModules = FinishingModule.None;
         p.WbGains = new[] { 1.0, 1.0, 1.0 };
         p.ExposureEv = 0.0;
         p.BlackPoint = 0.0;

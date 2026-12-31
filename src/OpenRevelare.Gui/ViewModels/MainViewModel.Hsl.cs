@@ -53,7 +53,7 @@ public partial class MainViewModel
         var settings = _hsl.With(band, adjustment);
         if (settings == _hsl) return;
         LoadHsl(settings);
-        ScheduleRender();
+        ScheduleFinishingRender();
     }
 
     private void LoadHsl(HslSettings settings)
@@ -77,9 +77,7 @@ public partial class MainViewModel
     {
         CancelHslSample();
         if (_showingNegative || _previewRenderedFrame is not { } displayed || !IsColourRoll) return false;
-        FrameParams p = BuildParams();
-        if (_showingBeforeEdits) RollFrame.ResetScene(p);
-        p = WithDustReviewPreview(p).Clone();
+        FrameParams p = WithDustReviewPreview(WithFinishingComparison(BuildParams())).Clone();
         PreparedPreviewKey? key = PreparedKey(CurrentFrame, _previewStamp, _previewKey, p);
         if (key is null || key != _publishedPreviewKey)
         {

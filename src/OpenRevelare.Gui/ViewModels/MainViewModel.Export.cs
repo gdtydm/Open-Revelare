@@ -387,15 +387,13 @@ public partial class MainViewModel
     {
         using var patchTrace = RenderTrace.Scope("zoom.patch.total");
         if (_photoExportActive || CurrentFrame is not { } frame || !HasImage) return;
-        // Keep comparison mode on the whole-image preview.
-        if (_showingBeforeEdits) return;
         bool negative = _showingNegative;
         // Read on the UI thread, where CurrentFrame is safe to touch, and captured for the
         // background render — the patch must carry the same gain as the preview it lands on.
         double[]? negativeWb = negative ? CurrentNegativeWb() : null;
 
         var previewMargin = _previewMargin;
-        FrameParams p = WithDustReviewPreview(BuildParams());
+        FrameParams p = WithDustReviewPreview(WithFinishingComparison(BuildParams()));
         PreparedPreviewKey? photoKey = null;
         if (!negative)
         {

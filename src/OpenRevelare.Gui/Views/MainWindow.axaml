@@ -141,6 +141,8 @@
                                 <ctl:Icon Data="{StaticResource IcoFilm}" />
                             </MenuItem.Icon>
                         </MenuItem>
+                        <MenuItem Header="{i18n:T '切换成片前后预览'}" Click="OnToggleFinishingPreviewClick"
+                                  IsEnabled="{Binding CanCompareFinishing}" />
                         <Separator />
                         <MenuItem Header="{i18n:T '适合窗口'}" InputGesture="F" Click="OnFitClick" IsEnabled="{Binding HasImage}">
                             <MenuItem.Icon>
@@ -1625,151 +1627,226 @@
                                 <Style Selector="ctl|SliderRow">
                                     <Setter Property="HoverKeyStep" Value="0.01" />
                                 </Style>
+                                <Style Selector="ToggleButton.finishingEffect">
+                                    <Setter Property="Width" Value="25" />
+                                    <Setter Property="Height" Value="24" />
+                                    <Setter Property="MinHeight" Value="24" />
+                                    <Setter Property="Padding" Value="4" />
+                                    <Setter Property="Background" Value="Transparent" />
+                                    <Setter Property="BorderBrush" Value="Transparent" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextMuteBrush}" />
+                                    <Setter Property="ToolTip.Tip" Value="{i18n:T '停用或恢复这项调整，保留滑条数值。'}" />
+                                    <Setter Property="ContentTemplate">
+                                        <DataTemplate><ctl:Icon Classes="finishingEye" Width="14" Height="14" /></DataTemplate>
+                                    </Setter>
+                                </Style>
+                                <Style Selector="ToggleButton.finishingEffect:checked /template/ ContentPresenter#PART_ContentPresenter">
+                                    <Setter Property="Background" Value="Transparent" />
+                                    <Setter Property="BorderBrush" Value="Transparent" />
+                                </Style>
+                                <Style Selector="ToggleButton.finishingEffect ctl|Icon.finishingEye">
+                                    <Setter Property="Data" Value="{StaticResource IcoEffectOff}" />
+                                </Style>
+                                <Style Selector="ToggleButton.finishingEffect:checked ctl|Icon.finishingEye">
+                                    <Setter Property="Data" Value="{StaticResource IcoEffectOn}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                </Style>
+                                <Style Selector="ToggleButton.finishingSectionEffect">
+                                    <Setter Property="Margin" Value="0,4,31,0" />
+                                    <Setter Property="HorizontalAlignment" Value="Right" />
+                                    <Setter Property="VerticalAlignment" Value="Top" />
+                                </Style>
+                                <Style Selector="Expander.finishingModule /template/ ToggleButton#PART_toggle /template/ TextBlock#SectionCaption">
+                                    <Setter Property="Margin" Value="0,0,30,0" />
+                                </Style>
+                                <Style Selector="Grid.finishingMuted ctl|SliderRow, Expander.finishingMuted /template/ ContentPresenter#PART_ContentPresenter">
+                                    <Setter Property="Opacity" Value="0.55" />
+                                </Style>
                             </Border.Styles>
                             <StackPanel Spacing="0" Margin="0,0,0,12">
-                                <Button Margin="12,8,12,0" HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Center" Click="OnScenePresetsClick"
-                                        IsEnabled="{Binding CanUseFrameVersions}" Content="{i18n:T '成片预设'}" />
+                                <Grid ColumnDefinitions="*,8,*" Margin="12,8,12,0">
+                                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                            Click="OnScenePresetsClick" IsEnabled="{Binding CanUseFrameVersions}" Content="{i18n:T '成片预设'}" />
+                                    <ToggleButton Name="FinishingPreviewToggle" Grid.Column="2" HorizontalAlignment="Stretch"
+                                                  HorizontalContentAlignment="Center" IsEnabled="{Binding CanCompareFinishing}"
+                                                  IsChecked="{Binding FinishingPreviewApplied, Mode=TwoWay}"
+                                                  Content="{i18n:T '预览成片效果'}"
+                                                  ToolTip.Tip="{i18n:T '用反斜杠键切换成片前后预览。导出使用当前帧的成片设置。'}" />
+                                </Grid>
                                 <StackPanel Margin="12,8,12,6">
-                                    <ctl:SliderRow Label="{i18n:T '曝光'}" IsVisible="{Binding IsNegativeFilm}" Minimum="-3" Maximum="3" Decimals="2" Increment="0.1" DefaultValue="0" Value="{Binding ExposureEv}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
-                                                   ToolTip.Tip="{i18n:T '成片曝光：改变最终照片亮度，不重新解释底片曝光位置。'}" />
-                                    <ctl:SliderRow Label="{i18n:T '反差'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Contrast}" Bipolar="True" />
-                                    <ctl:SliderRow Label="{i18n:T '饱和度'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Saturation}" Bipolar="True" TrackBrush="{DynamicResource TrackSatBrush}" />
+                                    <Grid ColumnDefinitions="*,30" Classes.finishingMuted="{Binding !FinishingExposureEnabled}" IsVisible="{Binding IsNegativeFilm}">
+                                        <ctl:SliderRow Label="{i18n:T '曝光'}" Minimum="-3" Maximum="3" Decimals="2" Increment="0.1" DefaultValue="0" Value="{Binding ExposureEv}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
+                                                               ToolTip.Tip="{i18n:T '成片曝光：改变最终照片亮度，不重新解释底片曝光位置。'}" />
+                                        <ToggleButton Name="FinishingExposureToggle" Grid.Column="1" Classes="finishingEffect" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                      IsChecked="{Binding FinishingExposureEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                      Content="{i18n:T '曝光'}" AutomationProperties.Name="{i18n:T '曝光'}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,30" Classes.finishingMuted="{Binding !FinishingContrastEnabled}">
+                                        <ctl:SliderRow Label="{i18n:T '反差'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Contrast}" Bipolar="True" />
+                                        <ToggleButton Name="FinishingContrastToggle" Grid.Column="1" Classes="finishingEffect" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                      IsChecked="{Binding FinishingContrastEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                      Content="{i18n:T '反差'}" AutomationProperties.Name="{i18n:T '反差'}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,30" Classes.finishingMuted="{Binding !FinishingSaturationEnabled}">
+                                        <ctl:SliderRow Label="{i18n:T '饱和度'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Saturation}" Bipolar="True" TrackBrush="{DynamicResource TrackSatBrush}" />
+                                        <ToggleButton Name="FinishingSaturationToggle" Grid.Column="1" Classes="finishingEffect" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                      IsChecked="{Binding FinishingSaturationEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                      Content="{i18n:T '饱和度'}" AutomationProperties.Name="{i18n:T '饱和度'}" />
+                                    </Grid>
                                 </StackPanel>
 
                                 <!-- 白平衡属于这里，不属于标定。标定阶段解的是【色偏】——胶片、扫描、片基
                                      留在两端上的偏差，写在 D_min / D_max 里，没有"白平衡"的概念；白平衡是
                                      场景的事：这盏灯是暖是冷、要不要留它的暖，是正片域的判断。两层各答各的
                                      问题，不再互相掩盖。曾经因为"同一件事两处调"而撤掉，那时标定组还叫白平衡。-->
-                                <Expander Classes="inspectorSection" Header="{i18n:T '白平衡'}" IsExpanded="True"
-                                          IsVisible="{Binding IsColourRoll}"
-                                          ToolTip.Tip="{Binding ColourAdjustmentHint}">
-                                    <StackPanel>
-                                        <ctl:SliderRow Label="{i18n:T '色温（标签）'}" Minimum="-250" Maximum="250" Decimals="0" Increment="1" HoverKeyStep="1" DefaultValue="0" Value="{Binding Temp}" Bipolar="True" TrackBrush="{DynamicResource TrackTempBrush}" />
-                                        <ctl:SliderRow Label="{i18n:T '色调'}" Minimum="-250" Maximum="250" Decimals="0" Increment="1" HoverKeyStep="1" DefaultValue="0" Value="{Binding Tint}" Bipolar="True" TrackBrush="{DynamicResource TrackTintBrush}" />
-                                        <ToggleButton Name="NeutralBtn" Classes="sampling" Margin="0,4,0,0" Padding="8,3"
-                                                      Click="OnSampleDisplayNeutralClick" IsEnabled="{Binding HasImage}"
-                                                      AutomationProperties.Name="{i18n:T '框选白平衡参考'}"
-                                                      ToolTip.Tip="{Binding NeutralSampleHint}">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <ctl:Icon Data="{StaticResource IcoMarquee}" />
-                                                <TextBlock Text="{i18n:T '框选白平衡参考'}" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </ToggleButton>
-                                    </StackPanel>
-                                </Expander>
+                                <Grid IsVisible="{Binding IsColourRoll}">
+                                    <Expander Classes="inspectorSection finishingModule" Classes.finishingMuted="{Binding !FinishingWhiteBalanceEnabled}" Header="{i18n:T '白平衡'}" IsExpanded="True"
+                                              ToolTip.Tip="{Binding ColourAdjustmentHint}">
+                                        <StackPanel>
+                                            <ctl:SliderRow Label="{i18n:T '色温（标签）'}" Minimum="-250" Maximum="250" Decimals="0" Increment="1" HoverKeyStep="1" DefaultValue="0" Value="{Binding Temp}" Bipolar="True" TrackBrush="{DynamicResource TrackTempBrush}" />
+                                            <ctl:SliderRow Label="{i18n:T '色调'}" Minimum="-250" Maximum="250" Decimals="0" Increment="1" HoverKeyStep="1" DefaultValue="0" Value="{Binding Tint}" Bipolar="True" TrackBrush="{DynamicResource TrackTintBrush}" />
+                                            <ToggleButton Name="NeutralBtn" Classes="sampling" Margin="0,4,0,0" Padding="8,3"
+                                                          Click="OnSampleDisplayNeutralClick" IsEnabled="{Binding HasImage}"
+                                                          AutomationProperties.Name="{i18n:T '框选白平衡参考'}"
+                                                          ToolTip.Tip="{Binding NeutralSampleHint}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <ctl:Icon Data="{StaticResource IcoMarquee}" />
+                                                    <TextBlock Text="{i18n:T '框选白平衡参考'}" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </ToggleButton>
+                                        </StackPanel>
+                                    </Expander>
+                                    <ToggleButton Name="FinishingWhiteBalanceToggle" Classes="finishingEffect finishingSectionEffect"
+                                                  IsChecked="{Binding FinishingWhiteBalanceEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                  Content="{i18n:T '白平衡'}" AutomationProperties.Name="{i18n:T '白平衡'}" />
+                                </Grid>
 
                                 <!-- 影调, not 色调: 色调 is already the Tint slider two cards up. -->
-                                <Expander Name="FinishingToneSection" Classes="inspectorSection" Header="{i18n:T '影调'}">
-                                    <StackPanel>
-                                        <ctl:SliderRow Label="{i18n:T '黑场'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Black}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}" />
-                                        <ctl:SliderRow Label="{i18n:T '阴影'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Shadows}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
-                                                       ToolTip.Tip="{i18n:T '调整照片阴影层次；新版会保留通道余量，避免单通道先溢出。'}" />
-                                        <ctl:SliderRow Label="{i18n:T '高光'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Highlights}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
-                                                       ToolTip.Tip="{i18n:T '调整照片高光层次；不会改变 Cineon 的亮端标定。'}" />
-                                        <ctl:SliderRow Label="{i18n:T '白场'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding White}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}" />
-                                        <Grid Classes="pairedActions" ColumnDefinitions="*,6,*" Margin="0,6,0,0">
-                                            <ToggleButton Name="BlackBtn" Classes="sampling" Padding="8,3"
-                                                          Click="OnSampleBlackClick" IsEnabled="{Binding HasImage}"
-                                                          AutomationProperties.Name="{i18n:T '取黑场'}"
-                                                          ToolTip.Tip="{i18n:T '框选最暗有效区设为黑场端点'}">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <ctl:Icon Data="{StaticResource IcoMarquee}" />
-                                                    <TextBlock Text="{i18n:T '取黑场'}" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </ToggleButton>
-                                            <ToggleButton Name="WhiteBtn" Grid.Column="2" Classes="sampling" Padding="8,3"
-                                                          Click="OnSampleWhiteClick" IsEnabled="{Binding HasImage}"
-                                                          AutomationProperties.Name="{i18n:T '取白场'}"
-                                                          ToolTip.Tip="{i18n:T '框选最亮有效区设为白场端点'}">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <ctl:Icon Data="{StaticResource IcoMarquee}" />
-                                                    <TextBlock Text="{i18n:T '取白场'}" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </ToggleButton>
-                                        </Grid>
-                                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,5,0,0" Padding="8,3"
-                                                Click="OnAutoLevelsClick" IsEnabled="{Binding HasImage}" IsVisible="{Binding IsNegativeFilm}"
-                                                ToolTip.Tip="{i18n:T '按全图分位自动设定黑场/白场端点'}">
-                                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <ctl:Icon Data="{StaticResource IcoWand}" />
-                                                <TextBlock Text="{i18n:T '自动色阶（0.1% / 99.9%）'}" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                </Expander>
-
-                                <Expander Classes="inspectorSection" Header="{i18n:T '色调曲线'}">
-                                    <ctl:CurveEditor Name="Curves" />
-                                </Expander>
-
-                                <Expander Name="HslExpander" Classes="inspectorSection" Header="HSL"
-                                          IsVisible="{Binding IsColourRoll}">
-                                    <StackPanel Spacing="5" IsEnabled="{Binding HasImage}">
-                                        <StackPanel.Styles>
-                                            <Style Selector="ListBox.hslTabs ListBoxItem">
-                                                <Setter Property="Padding" Value="4,3" />
-                                                <Setter Property="MinHeight" Value="26" />
-                                                <Setter Property="HorizontalContentAlignment" Value="Center" />
-                                                <Setter Property="FontSize" Value="{DynamicResource FontSm}" />
-                                                <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
-                                            </Style>
-                                            <Style Selector="ListBox.hslTabs ListBoxItem:selected">
-                                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-                                            </Style>
-                                            <Style Selector="Border.hslBand.hslSelected">
-                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-                                                <Setter Property="Background" Value="{DynamicResource GrooveBrush}" />
-                                            </Style>
-                                        </StackPanel.Styles>
-                                        <Grid ColumnDefinitions="*,Auto">
-                                            <ListBox Name="HslTabs" Classes="hslTabs" SelectedIndex="{Binding HslViewIndex, Mode=TwoWay}"
-                                                     Background="{DynamicResource GrooveBrush}" Margin="0"
-                                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                                     AutomationProperties.Name="{i18n:T 'HSL 调整类型'}">
-                                                <ListBox.ItemsPanel>
-                                                    <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
-                                                </ListBox.ItemsPanel>
-                                                <ListBoxItem Content="{i18n:T '色相'}" />
-                                                <ListBoxItem Content="{i18n:T '饱和度'}" />
-                                                <ListBoxItem Content="{i18n:T '明度'}" />
-                                                <ListBoxItem Content="{i18n:T '全部'}" />
-                                            </ListBox>
-                                            <ToggleButton Name="HslSampleBtn" Grid.Column="1" Classes="sampling" Margin="7,0,0,0"
-                                                          Click="OnSampleHslClick" Padding="6,3"
-                                                          ToolTip.Tip="{i18n:T '从照片中选取颜色'}"
-                                                          AutomationProperties.Name="{i18n:T '从照片中选取颜色'}">
-                                                <ctl:Icon Data="{StaticResource IcoMarquee}" />
-                                            </ToggleButton>
-                                        </Grid>
-                                        <ItemsControl Name="HslGroupsList" ItemsSource="{Binding VisibleHslGroups}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:MainViewModel+HslSliderGroup">
-                                                    <StackPanel>
-                                                        <TextBlock Text="{Binding Caption}" IsVisible="{Binding ShowCaption}" Classes="fieldLabel"
-                                                                   FontWeight="SemiBold" Margin="7,9,0,2" />
-                                                        <ItemsControl ItemsSource="{Binding Rows}">
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate x:DataType="vm:MainViewModel+HslSlider">
-                                                                    <Border Classes="hslBand" Classes.hslSelected="{Binding IsSelected}"
-                                                                            BorderThickness="1" CornerRadius="4" Padding="5,0,3,0">
-                                                                        <Grid ColumnDefinitions="Auto,*">
-                                                                            <Border Width="4" Height="11" CornerRadius="2" Margin="0,0,6,0" Background="{Binding Swatch}" />
-                                                                            <ctl:SliderRow Grid.Column="1" Label="{Binding Label}" TrackBrush="{Binding Track}"
-                                                                                           AutomationProperties.Name="{Binding Label}"
-                                                                                           Minimum="-100" Maximum="100" Decimals="0" Increment="1"
-                                                                                           HoverKeyStep="1" DefaultValue="0" Bipolar="True" Value="{Binding Value}" />
-                                                                        </Grid>
-                                                                    </Border>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
+                                <Grid>
+                                    <Expander Name="FinishingToneSection" Classes="inspectorSection finishingModule" Classes.finishingMuted="{Binding !FinishingToneEnabled}" Header="{i18n:T '影调'}">
+                                        <StackPanel>
+                                            <ctl:SliderRow Label="{i18n:T '黑场'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Black}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}" />
+                                            <ctl:SliderRow Label="{i18n:T '阴影'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Shadows}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
+                                                           ToolTip.Tip="{i18n:T '调整照片阴影层次；新版会保留通道余量，避免单通道先溢出。'}" />
+                                            <ctl:SliderRow Label="{i18n:T '高光'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding Highlights}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}"
+                                                           ToolTip.Tip="{i18n:T '调整照片高光层次；不会改变 Cineon 的亮端标定。'}" />
+                                            <ctl:SliderRow Label="{i18n:T '白场'}" Minimum="-1" Maximum="1" Decimals="2" Increment="0.01" DefaultValue="0" Value="{Binding White}" Bipolar="True" TrackBrush="{DynamicResource TrackLumBrush}" />
+                                            <Grid Classes="pairedActions" ColumnDefinitions="*,6,*" Margin="0,6,0,0">
+                                                <ToggleButton Name="BlackBtn" Classes="sampling" Padding="8,3"
+                                                              Click="OnSampleBlackClick" IsEnabled="{Binding HasImage}"
+                                                              AutomationProperties.Name="{i18n:T '取黑场'}"
+                                                              ToolTip.Tip="{i18n:T '框选最暗有效区设为黑场端点'}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <ctl:Icon Data="{StaticResource IcoMarquee}" />
+                                                        <TextBlock Text="{i18n:T '取黑场'}" VerticalAlignment="Center" />
                                                     </StackPanel>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </StackPanel>
-                                </Expander>
+                                                </ToggleButton>
+                                                <ToggleButton Name="WhiteBtn" Grid.Column="2" Classes="sampling" Padding="8,3"
+                                                              Click="OnSampleWhiteClick" IsEnabled="{Binding HasImage}"
+                                                              AutomationProperties.Name="{i18n:T '取白场'}"
+                                                              ToolTip.Tip="{i18n:T '框选最亮有效区设为白场端点'}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <ctl:Icon Data="{StaticResource IcoMarquee}" />
+                                                        <TextBlock Text="{i18n:T '取白场'}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </ToggleButton>
+                                            </Grid>
+                                            <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,5,0,0" Padding="8,3"
+                                                    Click="OnAutoLevelsClick" IsEnabled="{Binding HasImage}" IsVisible="{Binding IsNegativeFilm}"
+                                                    ToolTip.Tip="{i18n:T '按全图分位自动设定黑场/白场端点'}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <ctl:Icon Data="{StaticResource IcoWand}" />
+                                                    <TextBlock Text="{i18n:T '自动色阶（0.1% / 99.9%）'}" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
+                                    </Expander>
+                                    <ToggleButton Name="FinishingToneToggle" Classes="finishingEffect finishingSectionEffect"
+                                                  IsChecked="{Binding FinishingToneEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                  Content="{i18n:T '影调'}" AutomationProperties.Name="{i18n:T '影调'}" />
+                                </Grid>
+
+                                <Grid>
+                                    <Expander Classes="inspectorSection finishingModule" Classes.finishingMuted="{Binding !FinishingCurvesEnabled}" Header="{i18n:T '色调曲线'}">
+                                        <ctl:CurveEditor Name="Curves" />
+                                    </Expander>
+                                    <ToggleButton Name="FinishingCurvesToggle" Classes="finishingEffect finishingSectionEffect"
+                                                  IsChecked="{Binding FinishingCurvesEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                  Content="{i18n:T '色调曲线'}" AutomationProperties.Name="{i18n:T '色调曲线'}" />
+                                </Grid>
+
+                                <Grid IsVisible="{Binding IsColourRoll}">
+                                    <Expander Name="HslExpander" Classes="inspectorSection finishingModule" Classes.finishingMuted="{Binding !FinishingHslEnabled}" Header="HSL">
+                                        <StackPanel Spacing="5" IsEnabled="{Binding HasImage}">
+                                            <StackPanel.Styles>
+                                                <Style Selector="ListBox.hslTabs ListBoxItem">
+                                                    <Setter Property="Padding" Value="4,3" />
+                                                    <Setter Property="MinHeight" Value="26" />
+                                                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                                    <Setter Property="FontSize" Value="{DynamicResource FontSm}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextDimBrush}" />
+                                                </Style>
+                                                <Style Selector="ListBox.hslTabs ListBoxItem:selected">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                                </Style>
+                                                <Style Selector="Border.hslBand.hslSelected">
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                    <Setter Property="Background" Value="{DynamicResource GrooveBrush}" />
+                                                </Style>
+                                            </StackPanel.Styles>
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <ListBox Name="HslTabs" Classes="hslTabs" SelectedIndex="{Binding HslViewIndex, Mode=TwoWay}"
+                                                         Background="{DynamicResource GrooveBrush}" Margin="0"
+                                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                         AutomationProperties.Name="{i18n:T 'HSL 调整类型'}">
+                                                    <ListBox.ItemsPanel>
+                                                        <ItemsPanelTemplate><UniformGrid Columns="4" /></ItemsPanelTemplate>
+                                                    </ListBox.ItemsPanel>
+                                                    <ListBoxItem Content="{i18n:T '色相'}" />
+                                                    <ListBoxItem Content="{i18n:T '饱和度'}" />
+                                                    <ListBoxItem Content="{i18n:T '明度'}" />
+                                                    <ListBoxItem Content="{i18n:T '全部'}" />
+                                                </ListBox>
+                                                <ToggleButton Name="HslSampleBtn" Grid.Column="1" Classes="sampling" Margin="7,0,0,0"
+                                                              Click="OnSampleHslClick" Padding="6,3"
+                                                              ToolTip.Tip="{i18n:T '从照片中选取颜色'}"
+                                                              AutomationProperties.Name="{i18n:T '从照片中选取颜色'}">
+                                                    <ctl:Icon Data="{StaticResource IcoMarquee}" />
+                                                </ToggleButton>
+                                            </Grid>
+                                            <ItemsControl Name="HslGroupsList" ItemsSource="{Binding VisibleHslGroups}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:MainViewModel+HslSliderGroup">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Caption}" IsVisible="{Binding ShowCaption}" Classes="fieldLabel"
+                                                                       FontWeight="SemiBold" Margin="7,9,0,2" />
+                                                            <ItemsControl ItemsSource="{Binding Rows}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate x:DataType="vm:MainViewModel+HslSlider">
+                                                                        <Border Classes="hslBand" Classes.hslSelected="{Binding IsSelected}"
+                                                                                BorderThickness="1" CornerRadius="4" Padding="5,0,3,0">
+                                                                            <Grid ColumnDefinitions="Auto,*">
+                                                                                <Border Width="4" Height="11" CornerRadius="2" Margin="0,0,6,0" Background="{Binding Swatch}" />
+                                                                                <ctl:SliderRow Grid.Column="1" Label="{Binding Label}" TrackBrush="{Binding Track}"
+                                                                                               AutomationProperties.Name="{Binding Label}"
+                                                                                               Minimum="-100" Maximum="100" Decimals="0" Increment="1"
+                                                                                               HoverKeyStep="1" DefaultValue="0" Bipolar="True" Value="{Binding Value}" />
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Expander>
+                                    <ToggleButton Name="FinishingHslToggle" Classes="finishingEffect finishingSectionEffect"
+                                                  IsChecked="{Binding FinishingHslEnabled, Mode=TwoWay}" IsEnabled="{Binding HasImage}"
+                                                  Content="HSL" AutomationProperties.Name="HSL" />
+                                </Grid>
 
                             </StackPanel>
                         </Border>

@@ -1525,6 +1525,9 @@ public partial class MainWindow : Window
         { CommitCrop(); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.G) { OnLibraryModeClick(this, e); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.D && img) { Vm?.EnterDevelop(); e.Handled = true; }
+        else if (bare && !typing && _mode == SampleMode.None && Vm?.CanCompareFinishing == true
+                 && (e.KeySymbol == "\\" || (string.IsNullOrEmpty(e.KeySymbol) && e.Key is Key.OemPipe or Key.OemBackslash)))
+        { OnToggleFinishingPreviewClick(this, e); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.F && img) { ResetZoom(); e.Handled = true; }
         else if (bare && !typing && e.Key == Key.K && img && DustToolbar.IsVisible)
         {
@@ -1564,6 +1567,11 @@ public partial class MainWindow : Window
         else if (ctrl && shift && e.Key == Key.T) { OnToggleThemeClick(this, e); e.Handled = true; }
         else if (ctrl && e.Key == Key.OemComma) { OnPreferencesClick(this, e); e.Handled = true; }
         base.OnKeyDown(e);
+    }
+
+    private void OnToggleFinishingPreviewClick(object? sender, RoutedEventArgs e)
+    {
+        if (Vm is { CanCompareFinishing: true } vm) vm.FinishingPreviewApplied = !vm.FinishingPreviewApplied;
     }
 
     // ── Copy / paste of a frame's parameters ────────────────────────────────────

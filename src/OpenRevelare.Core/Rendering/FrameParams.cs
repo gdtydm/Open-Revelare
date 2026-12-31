@@ -487,6 +487,10 @@ public sealed class FrameParams
     public DustMask? AutomaticDustMask { get; set; }
 
     // ── SceneBase adjustments (Stage 2, active only when intent == BASIC) ──────
+    /// <summary>Finishing effects skipped while their authored values are retained.</summary>
+    public FinishingModule BypassedFinishingModules { get; set; }
+    public bool IsFinishingModuleEnabled(FinishingModule module) => (BypassedFinishingModules & module) == 0;
+
     /// <summary>Per-channel white-balance gains (linear). Default 1 = pass-through.</summary>
     public double[] WbGains { get; set; } = { 1.0, 1.0, 1.0 };
     /// <summary>Exposure in stops (linear ×2^ev). 0 = pass-through.</summary>
@@ -504,7 +508,7 @@ public sealed class FrameParams
     /// <summary>Dedicated chroma scale (factor 1+sat). 0 = pass-through.</summary>
     public double Saturation { get; set; } = 0.0;
     public HslSettings Hsl { get; set; }
-    public bool HasHslAdjustments => !Monochrome && Hsl != default;
+    public bool HasHslAdjustments => !Monochrome && Hsl != default && IsFinishingModuleEnabled(FinishingModule.Hsl);
 
     // Per-channel tone curves: control points (x,y) in [0,1]. LegacyV1 preserves its historical
     // private gamma-2.2 interpretation; ManagedV2 samples these coordinates directly in the exact
@@ -621,6 +625,7 @@ public sealed class FrameParams
         DustEnabled = DustEnabled,
         DustSpots = new List<DustSpot>(DustSpots),
         AutomaticDustMask = AutomaticDustMask,
+        BypassedFinishingModules = BypassedFinishingModules,
         WbGains = (double[])WbGains.Clone(),
         ExposureEv = ExposureEv,
         BlackPoint = BlackPoint,
@@ -672,4 +677,18 @@ public sealed class FrameParams
         if (v is null || v.Length != 3)
             throw new ArgumentException($"{name} must have length 3");
     }
+}
+
+[Flags]
+public enum FinishingModule
+{
+    None = 0,
+    Exposure = 1 << 0,
+    Contrast = 1 << 1,
+    Saturation = 1 << 2,
+    WhiteBalance = 1 << 3,
+    Tone = 1 << 4,
+    Curves = 1 << 5,
+    Hsl = 1 << 6,
+    All = Exposure | Contrast | Saturation | WhiteBalance | Tone | Curves | Hsl,
 }

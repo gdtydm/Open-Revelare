@@ -842,6 +842,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(CanResetCropToSplitCell), nameof(ShowAutoCropSplitHint))]
     [NotifyPropertyChangedFor(nameof(CanSyncReferenceCrop))]
     [NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
+    [NotifyPropertyChangedFor(nameof(CanCompareFinishing))]
     private bool _hasImage;
     [ObservableProperty] private string _fileName = "";
     [ObservableProperty] private HistogramData? _histogram;   // RGB histogram of the rendered positive
@@ -1692,15 +1693,19 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _highlights;               // 高光（±1）
     [ObservableProperty] private double _shadows;                  // 阴影（±1）
     [ObservableProperty] private double _saturation;               // 饱和度（±1）
-    partial void OnTempChanged(double value) => ScheduleRender();
-    partial void OnTintChanged(double value) => ScheduleRender();
-    partial void OnExposureEvChanged(double value) => ScheduleRender();
-    partial void OnBlackChanged(double value) => ScheduleRender();
-    partial void OnWhiteChanged(double value) => ScheduleRender();
-    partial void OnContrastChanged(double value) => ScheduleRender();
-    partial void OnHighlightsChanged(double value) => ScheduleRender();
-    partial void OnShadowsChanged(double value) => ScheduleRender();
-    partial void OnSaturationChanged(double value) => ScheduleRender();
+    partial void OnTempChanged(double value) => ScheduleFinishingRender();
+    partial void OnTintChanged(double value) => ScheduleFinishingRender();
+    partial void OnExposureEvChanged(double value)
+    {
+        if (IsPositiveFilm) ScheduleRender();
+        else ScheduleFinishingRender();
+    }
+    partial void OnBlackChanged(double value) => ScheduleFinishingRender();
+    partial void OnWhiteChanged(double value) => ScheduleFinishingRender();
+    partial void OnContrastChanged(double value) => ScheduleFinishingRender();
+    partial void OnHighlightsChanged(double value) => ScheduleFinishingRender();
+    partial void OnShadowsChanged(double value) => ScheduleFinishingRender();
+    partial void OnSaturationChanged(double value) => ScheduleFinishingRender();
 
     // ── 过曝/欠曝指示（纯视图诊断，不存工程） ──────────────────────────────────
     [ObservableProperty] private bool _showClipping;
@@ -2395,7 +2400,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         _curveG = new List<(double, double)>(g);
         _curveB = new List<(double, double)>(b);
         _curvePreserveHue = preserveHue;
-        ScheduleRender();
+        ScheduleFinishingRender();
     }
 
     /// <summary>
@@ -2472,6 +2477,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         DMinPerChannel = DMinPerChannel,
         DMaxPerChannel = DMaxPerChannel,
         // Stage 2 — 色温/色调 → geomean-1 gains; 黑/白场 → levels
+        BypassedFinishingModules = _bypassedFinishingModules,
         WbGains = WbMath.TempTintToGains(Temp, Tint),
         ExposureEv = ExposureEv,
         BlackPoint = WbMath.BlackSliderToPoint(Black),
@@ -2523,6 +2529,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             // render as a negative instead. Dropping it without the flag is not enough, because
             // zooming in here asks for another one immediately.
             _showingNegative = true;
+            OnPropertyChanged(nameof(CanCompareFinishing));
             ClearSharpPatch();
             _publishedPreviewKey = null;
             PublishCompletePreview(preview, refreshSprocketMask: true);
@@ -2705,21 +2712,14 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public void ShowPositiveView()
     {
         _showingNegative = false;
+        OnPropertyChanged(nameof(CanCompareFinishing));
         RenderNow();
     }
 
     // ── Before/after compare: show the positive WITHOUT Stage-2 (scene) edits ─────
-    public void ShowBeforeEdits()
-    {
-        _showingBeforeEdits = true;
-        RenderNow();
-    }
+    public void ShowBeforeEdits() => FinishingPreviewApplied = false;
 
-    public void ShowAfterEdits()
-    {
-        _showingBeforeEdits = false;
-        RenderNow();
-    }
+    public void ShowAfterEdits() => FinishingPreviewApplied = true;
 
     // ══ Stage-1 sampling (reads the linear negative) ═══════════════════════════
     //
@@ -5345,7 +5345,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     /// Set to true up front rather than switched after the window appears, so there is no flash
     /// of the empty editor on the way in.
     /// </summary>
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseFrameVersions))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanUseFrameVersions), nameof(CanCompareFinishing))]
     private bool _isLibraryMode = true;
 
     /// <summary>Show the roll wall. Flushes first: the wall is drawn from the catalog and the

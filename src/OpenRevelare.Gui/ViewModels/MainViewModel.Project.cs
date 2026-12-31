@@ -1185,6 +1185,7 @@ public partial class MainViewModel
         Black = WbMath.BlackPointToSlider(p.BlackPoint);
         White = WbMath.WhitePointToSlider(p.WhitePoint);
         Contrast = p.Contrast; Highlights = p.Highlights; Shadows = p.Shadows; Saturation = p.Saturation;
+        LoadFinishingModules(p.BypassedFinishingModules);
         LoadHsl(p.Hsl);
         _curveM = new List<(double, double)>(p.CurvePointsM);
         _curveR = new List<(double, double)>(p.CurvePointsR);

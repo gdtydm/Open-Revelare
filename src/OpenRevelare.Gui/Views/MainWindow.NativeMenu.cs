@@ -210,6 +210,7 @@ public partial class MainWindow
                 new NativeMenuItemSeparator(),
                 Bind(Item(Loc.T("适合窗口"), OnFitClick), nameof(Vm.HasImage)),
                 Bind(Item(Loc.T("实际像素 100%"), OnActualSizeClick, gesture: "D1"), nameof(Vm.HasImage)),
+                Bind(Item(Loc.T("切换成片前后预览"), OnToggleFinishingPreviewClick), nameof(Vm.CanCompareFinishing)),
                 new NativeMenuItemSeparator(),
                 SprocketNativeItem(),
                 new NativeMenuItemSeparator(),

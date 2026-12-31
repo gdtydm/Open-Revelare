@@ -328,6 +328,8 @@ internal static class ProjectCodec
 
     internal static void WriteScene(JsonObject o, FrameParams p)
     {
+        if (p.BypassedFinishingModules != FinishingModule.None)
+            o["bypassed_finishing_modules"] = (int)p.BypassedFinishingModules;
         o["wb_gains"] = Arr(p.WbGains);
         o["exposure_ev"] = p.ExposureEv;
         o["black_point"] = p.BlackPoint;
@@ -488,6 +490,8 @@ internal static class ProjectCodec
 
     internal static void ReadScene(JsonObject d, FrameParams p)
     {
+        p.BypassedFinishingModules = d["bypassed_finishing_modules"] is JsonValue mask && mask.TryGetValue<int>(out int bits)
+            ? (FinishingModule)bits & FinishingModule.All : FinishingModule.None;
         p.WbGains = Vec3(d, "wb_gains", 1, 1, 1);
         p.ExposureEv = Dbl(d, "exposure_ev", 0.0);
         p.BlackPoint = Dbl(d, "black_point", 0.0);

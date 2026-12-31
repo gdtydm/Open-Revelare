@@ -20,6 +20,7 @@ internal static class PreviewParametersKey
         nameof(FrameParams.WbGains), nameof(FrameParams.ExposureEv), nameof(FrameParams.BlackPoint),
         nameof(FrameParams.WhitePoint), nameof(FrameParams.Contrast), nameof(FrameParams.Highlights),
         nameof(FrameParams.Shadows), nameof(FrameParams.Saturation), nameof(FrameParams.Hsl), nameof(FrameParams.CurvePointsM),
+        nameof(FrameParams.BypassedFinishingModules),
         nameof(FrameParams.CurvePointsR), nameof(FrameParams.CurvePointsG), nameof(FrameParams.CurvePointsB),
         nameof(FrameParams.CurvePreserveHue), nameof(FrameParams.CurveHasEndpoints),
         nameof(FrameParams.OutputIntent), nameof(FrameParams.OutputSpace), nameof(FrameParams.HdrPeakNits),
@@ -54,18 +55,21 @@ internal static class PreviewParametersKey
 
     internal static string CreateNegative(FrameParams parameters) => Create(parameters, AfterNegativePreparation);
     private static readonly HashSet<string> MixerOnly = [nameof(FrameParams.Hsl)];
-    internal static string CreateBeforeMixer(FrameParams parameters) => Create(parameters, MixerOnly);
+    internal static string CreateBeforeMixer(FrameParams parameters) => Create(parameters, MixerOnly, FinishingModule.Hsl);
 
-    internal static string CreateBeforeCurves(FrameParams parameters) => Create(parameters, FromCurves);
+    internal static string CreateBeforeCurves(FrameParams parameters) => Create(parameters, FromCurves,
+        FinishingModule.Curves | FinishingModule.Saturation | FinishingModule.Hsl);
 
-    private static string Create(FrameParams parameters, HashSet<string>? excluded)
+    private static string Create(FrameParams parameters, HashSet<string>? excluded, FinishingModule ignoredModules = FinishingModule.None)
     {
         var key = new StringBuilder();
         foreach (var property in Properties)
         {
             if (excluded?.Contains(property.Name) == true) continue;
             key.Append(property.Name).Append(':');
-            key.Append(JsonSerializer.Serialize(property.GetValue(parameters), property.PropertyType, Options));
+            object? value = property.Name == nameof(FrameParams.BypassedFinishingModules)
+                ? parameters.BypassedFinishingModules & ~ignoredModules : property.GetValue(parameters);
+            key.Append(JsonSerializer.Serialize(value, property.PropertyType, Options));
             key.Append(';');
         }
         return key.ToString();

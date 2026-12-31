@@ -166,8 +166,7 @@ public partial class MainViewModel
     {
         using var totalTrace = RenderTrace.Scope("preview.total");
         WorkingFrame samplingSource = _previewWorking!;
-        if (_showingBeforeEdits) RollFrame.ResetScene(p);
-        p = WithDustReviewPreview(p).Clone();
+        p = WithDustReviewPreview(WithFinishingComparison(p)).Clone();
 
         RollFrame? frame = CurrentFrame;
         SourceStamp? sourceStamp = _previewStamp;
@@ -182,7 +181,7 @@ public partial class MainViewModel
         FrameParams? thumbnailParams = wantThumbnail && p.ResolvedOutputTarget.IsExtended
             ? ForPreview(p).Clone() : null;
 
-        SharpPatch? previousPatch = !_showingBeforeEdits && _publishedPreviewKey is { } published
+        SharpPatch? previousPatch = _publishedPreviewKey is { } published
             && ReferenceEquals(published.Frame, key.Frame) && published.Region == key.Region ? Patch : null;
         RegionRender.Roi? roi = previousPatch is { } current ? new(current.X, current.Y, current.W, current.H) : null;
 

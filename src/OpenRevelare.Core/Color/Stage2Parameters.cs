@@ -38,13 +38,13 @@ internal readonly struct Stage2LightScaling
     {
         static bool AllOne(double[] v) => v.All(x => Math.Abs(x - 1.0) <= 1e-8 + 1e-5);
 
-        DoWhiteBalance = !AllOne(cal.WbGains);
+        DoWhiteBalance = cal.IsFinishingModuleEnabled(FinishingModule.WhiteBalance) && !AllOne(cal.WbGains);
         Wb0 = (float)cal.WbGains[0];
         Wb1 = (float)cal.WbGains[1];
         Wb2 = (float)cal.WbGains[2];
 
         // Slides apply viewing exposure once, in linear light before the output transform.
-        DoExposure = !cal.IsPositiveFilm && cal.ExposureEv != 0.0;
+        DoExposure = !cal.IsPositiveFilm && cal.IsFinishingModuleEnabled(FinishingModule.Exposure) && cal.ExposureEv != 0.0;
         ExposureGain = (float)Math.Pow(2.0, cal.ExposureEv);
     }
 
@@ -97,15 +97,16 @@ internal readonly struct Stage2OpPlan
         LightScaling = Stage2LightScaling.From(cal);
 
         // Levels' own degenerate guard (black >= white) folds into the enable flag.
-        DoLevels = (cal.BlackPoint != 0.0 || cal.WhitePoint != 1.0)
+        bool tone = cal.IsFinishingModuleEnabled(FinishingModule.Tone);
+        DoLevels = tone && (cal.BlackPoint != 0.0 || cal.WhitePoint != 1.0)
                    && cal.BlackPoint < cal.WhitePoint;
         Black = (float)cal.BlackPoint;
         LevelsScale = DoLevels ? (float)(1.0 / (cal.WhitePoint - cal.BlackPoint)) : 1.0f;
 
-        DoContrast = cal.Contrast != 0.0;
+        DoContrast = cal.IsFinishingModuleEnabled(FinishingModule.Contrast) && cal.Contrast != 0.0;
         ContrastGain = (float)Math.Pow(2.0, cal.Contrast);
 
-        DoHighlightsShadows = cal.Highlights != 0.0 || cal.Shadows != 0.0;
+        DoHighlightsShadows = tone && (cal.Highlights != 0.0 || cal.Shadows != 0.0);
         Highlights = (float)cal.Highlights;
         Shadows = (float)cal.Shadows;
         // These two are constant for the whole frame. They used to be evaluated INSIDE
@@ -119,14 +120,15 @@ internal readonly struct Stage2OpPlan
         HighlightAmount = Math.Abs(Highlights);
 
         bool curveEnds = cal.CurveHasEndpoints;
-        LutM = Stage2CurveLut.Build(cal.CurvePointsM, curveEnds);
-        LutR = Stage2CurveLut.Build(cal.CurvePointsR, curveEnds);
-        LutG = Stage2CurveLut.Build(cal.CurvePointsG, curveEnds);
-        LutB = Stage2CurveLut.Build(cal.CurvePointsB, curveEnds);
+        bool curves = cal.IsFinishingModuleEnabled(FinishingModule.Curves);
+        LutM = curves ? Stage2CurveLut.Build(cal.CurvePointsM, curveEnds) : null;
+        LutR = curves ? Stage2CurveLut.Build(cal.CurvePointsR, curveEnds) : null;
+        LutG = curves ? Stage2CurveLut.Build(cal.CurvePointsG, curveEnds) : null;
+        LutB = curves ? Stage2CurveLut.Build(cal.CurvePointsB, curveEnds) : null;
         DoCurves = LutM != null || LutR != null || LutG != null || LutB != null;
         PreserveHue = cal.CurvePreserveHue;
 
-        DoSaturation = cal.Saturation != 0.0;
+        DoSaturation = cal.IsFinishingModuleEnabled(FinishingModule.Saturation) && cal.Saturation != 0.0;
         SaturationFactor = 1.0f + (float)cal.Saturation;
     }
 

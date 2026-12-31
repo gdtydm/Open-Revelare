@@ -60,6 +60,12 @@ public sealed record FrameEditVersion(string? Name, DateTimeOffset CreatedAt, Fr
     public static void CopyScene(FrameParams source, FrameParams target,
         bool whiteBalance = true, bool exposure = true, bool tone = true, bool curves = true)
     {
+        var modules = FinishingModule.None;
+        if (whiteBalance) modules |= FinishingModule.WhiteBalance;
+        if (exposure) modules |= FinishingModule.Exposure;
+        if (tone) modules |= FinishingModule.Tone | FinishingModule.Contrast | FinishingModule.Saturation | FinishingModule.Hsl;
+        if (curves) modules |= FinishingModule.Curves;
+        target.BypassedFinishingModules = (target.BypassedFinishingModules & ~modules) | (source.BypassedFinishingModules & modules);
         if (whiteBalance) target.WbGains = (double[])source.WbGains.Clone();
         if (exposure) target.ExposureEv = source.ExposureEv;
         if (tone)
@@ -109,7 +115,7 @@ public sealed record FrameEditVersion(string? Name, DateTimeOffset CreatedAt, Fr
             left.Shadows, left.Saturation, left.CurvePreserveHue, left.CurveHasEndpoints) ==
            (right.ExposureEv, right.BlackPoint, right.WhitePoint, right.Contrast, right.Highlights,
             right.Shadows, right.Saturation, right.CurvePreserveHue, right.CurveHasEndpoints)
-        && left.Hsl == right.Hsl
+        && left.Hsl == right.Hsl && left.BypassedFinishingModules == right.BypassedFinishingModules
         && left.WbGains.SequenceEqual(right.WbGains)
         && left.CurvePointsM.SequenceEqual(right.CurvePointsM)
         && left.CurvePointsR.SequenceEqual(right.CurvePointsR)

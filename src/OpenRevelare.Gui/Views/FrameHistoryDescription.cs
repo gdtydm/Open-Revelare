@@ -23,6 +23,14 @@ internal static class FrameHistoryDescription
         AddChannels("片基透射率", before.TBase, after.TBase);
         AddChannels("色度比例", before.ChromaChannelScale, after.ChromaChannelScale);
 
+        FinishingToggle("曝光", FinishingModule.Exposure);
+        FinishingToggle("反差", FinishingModule.Contrast);
+        FinishingToggle("饱和度", FinishingModule.Saturation);
+        FinishingToggle("白平衡", FinishingModule.WhiteBalance);
+        FinishingToggle("影调", FinishingModule.Tone);
+        FinishingToggle("色调曲线", FinishingModule.Curves);
+        FinishingToggle("HSL", FinishingModule.Hsl);
+
         Number("曝光", before.ExposureEv, after.ExposureEv, 2, " EV");
         Number("反差", before.Contrast, after.Contrast);
         Number("高光", before.Highlights, after.Highlights);
@@ -118,6 +126,9 @@ internal static class FrameHistoryDescription
         {
             if (old != next) Add(label, Loc.T(next ? "已启用" : "已停用"));
         }
+
+        void FinishingToggle(string label, FinishingModule module) =>
+            Toggle(label, before.IsFinishingModuleEnabled(module), after.IsFinishingModuleEnabled(module));
 
         void Number(string label, double old, double next, int decimals = 2, string units = "",
             Func<double, double>? toSlider = null)

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using OpenRevelare.Core;
@@ -49,6 +50,7 @@ internal static class InteractiveHistogramPreview
         void VerifyExportMatch(string stage)
         {
             var p = vm.RenderParamsForTest();
+            if (!vm.FinishingPreviewApplied) p.BypassedFinishingModules = FinishingModule.All;
             RenderedFrame master = Pipeline.Render(exportSource, p, pipeline, cmm);
             var linear = new ImageBuffer(master.Pixels.Width, master.Pixels.Height, (float[])master.Pixels.Data.Clone());
             OutputRender.Decode(linear.Data, p.ResolvedOutputSpace);
@@ -114,6 +116,15 @@ internal static class InteractiveHistogramPreview
             if (vm.Patch is null) throw new InvalidOperationException("Exposure dropped the zoom detail while rendering");
         }, "zoomed exposure change");
         if (vm.Patch is null) throw new InvalidOperationException("Exposure discarded the finished zoom detail");
+        var zoomed = vm.Patch;
+        var storedBeforeCompare = vm.RenderParamsForTest();
+        VerifyOnePublication(vm.ShowBeforeEdits, "zoomed before-finishing comparison");
+        if (vm.Patch is not { } beforePatch || (zoomed.X, zoomed.Y, zoomed.W, zoomed.H) !=
+            (beforePatch.X, beforePatch.Y, beforePatch.W, beforePatch.H))
+            throw new InvalidOperationException("Finishing comparison changed the original-resolution region");
+        VerifyOnePublication(vm.ShowAfterEdits, "zoomed after-finishing comparison");
+        if (!FrameEditVersion.SameEdits(storedBeforeCompare, vm.RenderParamsForTest()))
+            throw new InvalidOperationException("Finishing comparison changed the stored edit parameters");
         vm.ClearSharpPatch();
 
         VerifyOnePublication(() => vm.Saturation += 0.15, "saturation change");
@@ -238,6 +249,43 @@ internal static class InteractiveHistogramPreview
             || !ReferenceEquals(sceneBefore, vm.PreviewScene) || !ReferenceEquals(histogramBefore, vm.Histogram)
             || vm.RenderParamsForTest().Hsl != hslBefore)
             throw new InvalidOperationException("Picking a positive region should select a matching row without editing the image");
+
+        void ClickToggle(ToggleButton button)
+        {
+            button.BringIntoView();
+            window.UpdateLayout();
+            var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+        }
+
+        var hslToggle = window.FindControl<ToggleButton>("FinishingHslToggle")!;
+        if (!hslToggle.GetVisualDescendants().OfType<Icon>().Any(icon => icon.Data is not null))
+            throw new InvalidOperationException("The HSL module toggle is missing its icon");
+        verifyEdit(() => ClickToggle(hslToggle), "disable HSL from the module header");
+        if (vm.FinishingHslEnabled || !hsl.IsExpanded || vm.RenderParamsForTest().Hsl != hslBefore)
+            throw new InvalidOperationException("The HSL toggle discarded stored values or collapsed the module");
+        verifyEdit(() => ClickToggle(hslToggle), "restore HSL from the module header");
+        if (!vm.FinishingHslEnabled) throw new InvalidOperationException("The HSL module could not be restored");
+        verifyEdit(vm.Undo, "undo HSL module restore");
+        if (vm.FinishingHslEnabled) throw new InvalidOperationException("Undo did not restore the HSL bypass");
+        verifyEdit(vm.Redo, "redo HSL module restore");
+        if (!vm.FinishingHslEnabled) throw new InvalidOperationException("Redo did not restore the HSL module");
+
+        void CompareShortcut()
+        {
+            overlay.Focusable = true;
+            overlay.Focus();
+            window.KeyPress(Key.OemPipe, RawInputModifiers.None, PhysicalKey.Backslash, "\\");
+            window.KeyRelease(Key.OemPipe, RawInputModifiers.None, PhysicalKey.Backslash, "\\");
+        }
+        verifyEdit(CompareShortcut, "before-finishing keyboard comparison");
+        if (vm.FinishingPreviewApplied || vm.RenderParamsForTest().BypassedFinishingModules != FinishingModule.None)
+            throw new InvalidOperationException("The before-finishing shortcut changed module settings");
+        var compare = window.FindControl<ToggleButton>("FinishingPreviewToggle")!;
+        if (compare.IsChecked == true) throw new InvalidOperationException("The preview toggle did not reflect the keyboard comparison");
+        verifyEdit(() => ClickToggle(compare), "restore finishing from the panel");
+        if (!vm.FinishingPreviewApplied) throw new InvalidOperationException("The panel did not restore finishing");
 
         window.DataContext = null;
         window.Close();
