@@ -23,7 +23,7 @@ public static class Inversion
 {
     private const double Ln10 = 2.302585092994046;
     private const double Tol = 1e-8;
-    private const int LutSize = 65536; // one entry per distinct 16-bit input level
+    internal const int LutSize = 65536; // one entry per distinct 16-bit input level
 
     /// <summary>
     /// Convert a linear-light negative frame to a positive.
@@ -323,7 +323,7 @@ public static class Inversion
     }
 
     /// <summary>Reconstruct the 16-bit input level from a [0,1] float and clamp to LUT range.</summary>
-    private static int ToIndex(float v)
+    internal static int ToIndex(float v)
     {
         int idx = (int)(v * 65535.0f + 0.5f);
         if (idx < 0) return 0;

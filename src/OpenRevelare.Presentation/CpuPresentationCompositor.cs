@@ -80,7 +80,7 @@ public static class CpuPresentationCompositor
             CompositePrimitive(output, outputSize, primitive);
         }
 
-        return PresentationScene.FromCompositorOwnedPixels(
+        return PresentationScene.FromValidatedOwnedPixels(
             output,
             outputSize,
             baseLayer.ReferenceWhiteScale,
@@ -137,7 +137,7 @@ public static class CpuPresentationCompositor
             CompositePrimitive(destination, baseLayer.Size, primitive);
         }
 
-        return PresentationScene.FromCompositorOwnedPixels(
+        return PresentationScene.FromValidatedOwnedPixels(
             destination,
             baseLayer.Size,
             baseLayer.ReferenceWhiteScale,

@@ -9,6 +9,45 @@ public sealed class ManagedRegionRenderTests
     private static readonly RegionRender.Roi FullRoi = new(0.0, 0.0, 1.0, 1.0);
 
     [Fact]
+    public void Density_endpoint_previews_match_full_render_and_sharp_patch_after_each_edit()
+    {
+        ImageBuffer negative = MakeNegative(101, 79);
+        for (int y = 21; y < 31; y++)
+            for (int x = 32; x < 39; x++)
+                Array.Fill(negative.Data, 0.96f, (y * negative.Width + x) * 3, 3);
+        WorkingFrame source = MakeWorkingFrame(negative);
+        FrameParams p = ManagedParameters();
+        p.PrintLut = "";
+        p.CropRect = (0.12, 0.10, 0.76, 0.81);
+        p.QuarterTurns = 1;
+        p.FlipH = true;
+        p.SprocketEnabled = true;
+        p.SprocketThreshold = 0.9;
+        p.Hsl = default(HslSettings).With(HslBand.Yellow, new(.25, -.1, .15));
+        const ColorPipelineVersion version = ColorPipelineVersion.ManagedV2;
+        var prepared = Pipeline.PrepareNegative(source, p);
+        var request = new RegionRender.Roi(.25, .17, .51, .61);
+        using var engine = new LittleCmsEngine();
+
+        foreach (double edit in new[] { 0.0, 0.05, 0.11 })
+        {
+            p.DMinPerChannel = [0.08 + edit, 0.16 + edit, 0.29 + edit];
+            p.DMaxPerChannel = [1.95 - edit, 2.10 - edit, 2.30 - edit];
+            var expected = Pipeline.Render(source, p, version, engine);
+            var master = Pipeline.RenderManagedNegativePreviewMaster(prepared, p, default);
+            Assert.NotNull(master);
+            AssertSameRenderSemantics(expected, master);
+            AssertFloatBitsEqual(expected.Pixels.Data, master.Pixels.Data, "endpoint preview");
+            Assert.Contains(master.Pixels.Data, value => value == 1f);
+
+            var patch = Pipeline.RenderManagedNegativePatch(prepared, p, request, engine, useDisplayTables: true);
+            Assert.NotNull(patch);
+            var crop = CropRealised(expected.Pixels, patch.Realised);
+            AssertFloatBitsEqual(crop.Data, patch.Image.Data, "endpoint preview detail");
+        }
+    }
+
+    [Fact]
     public void Managed_v2_full_region_matches_full_pipeline_with_print_LUT_and_curve()
     {
         WorkingFrame source = MakeWorkingFrame(MakeNegative(14, 11));

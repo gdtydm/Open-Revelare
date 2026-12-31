@@ -99,7 +99,7 @@ public partial class MainViewModel
 
     internal (CachedPreviewData Data, RenderedRegion? Patch) PreparePhotoPreview(PreparedPreviewKey key, FrameParams p,
         (double X, double Y, double W, double H)? box, TiffInputAssumption assumption,
-        CancellationToken ct, bool retain, RegionRender.Roi? roi = null, bool useMetal = false)
+        CancellationToken ct, bool retain, RegionRender.Roi? roi = null, bool useMetal = false, bool endpointEdit = false)
     {
         if (retain) Volatile.Write(ref _photoPreviewMaster, null);
         return WithPhotoSource(key, p, box, assumption, ct, retain, (source, boxed, reuseFilm) =>
@@ -117,8 +117,16 @@ public partial class MainViewModel
                     {
                         photoSize = RegionRender.DisplayedSize(source.Pixels.Width, source.Pixels.Height, boxed);
                         if (roi is { } region)
-                            patch = Pipeline.RenderManagedNegativePatch(corrected, boxed, region, ColorManagement, ct);
+                            patch = Pipeline.RenderManagedNegativePatch(corrected, boxed, region, ColorManagement, ct,
+                                useDisplayTables: true);
                         return proxy;
+                    }
+
+                    if (endpointEdit && _filmPreviews.RenderNegativePreviewMaster(source, boxed, key.Pipeline,
+                        ct, key.Source) is { } fastMaster)
+                    {
+                        RenderTrace.Count("preview.negative.endpoint-master");
+                        return fastMaster;
                     }
 
                     if (roi is null)

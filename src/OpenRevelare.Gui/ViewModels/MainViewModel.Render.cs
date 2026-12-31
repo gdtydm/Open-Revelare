@@ -18,6 +18,7 @@ public partial class MainViewModel
     private Stopwatch? _frameSwitchTrace;
     private bool _interactiveRunning;
     private bool _interactivePending;
+    private bool _interactiveEndpointEdit;
     private CancellationTokenSource? _interactiveRenderCts;
     private PreparedPreviewKey? _publishedPreviewKey;
     private (int W, int H) _publishedPhotoSize;
@@ -66,7 +67,7 @@ public partial class MainViewModel
         NotifyProjectDependencies();
     }
 
-    private async void ScheduleRender(bool markEdit = true, bool initialLoad = false)
+    private async void ScheduleRender(bool markEdit = true, bool initialLoad = false, bool endpointEdit = false)
     {
         CancelPreviewWarmup();
         if (_suppressRender || _previewLinear is null) return;
@@ -81,7 +82,12 @@ public partial class MainViewModel
         // the whole GEOMETRY chain: a turn, a straighten or a crop applied while it is up has to
         // move the negative with it, or the two views stop agreeing the moment one is toggled.
         if (_showingNegative) { RefreshNegativeView(); return; }
-        if (_interacting) { RenderInteractive(); return; }
+        if (_interacting)
+        {
+            _interactiveEndpointEdit = endpointEdit;
+            RenderInteractive();
+            return;
+        }
         _renderCts?.Cancel();
         var cts = new CancellationTokenSource();
         _renderCts = cts;
@@ -147,7 +153,7 @@ public partial class MainViewModel
             {
                 _interactivePending = false;
                 using var dragTrace = RenderTrace.Scope("drag.total");
-                await RenderPreviewAsync(BuildParams(), cts.Token, interactive: true);
+                await RenderPreviewAsync(BuildParams(), cts.Token, interactive: true, endpointEdit: _interactiveEndpointEdit);
             }
             if (!cts.IsCancellationRequested && !_interacting) SchedulePreviewWarmup();
         }
@@ -162,7 +168,7 @@ public partial class MainViewModel
         }
     }
 
-    private async Task RenderPreviewAsync(FrameParams p, CancellationToken ct, bool interactive = false)
+    private async Task RenderPreviewAsync(FrameParams p, CancellationToken ct, bool interactive = false, bool endpointEdit = false)
     {
         using var totalTrace = RenderTrace.Scope("preview.total");
         WorkingFrame samplingSource = _previewWorking!;
@@ -171,14 +177,45 @@ public partial class MainViewModel
         RollFrame? frame = CurrentFrame;
         SourceStamp? sourceStamp = _previewStamp;
         PreparedPreviewKey? key = PreparedKey(frame, sourceStamp, _previewKey, p);
-        if (key is null || key == _publishedPreviewKey) return;
+        if (key is null) return;
+        bool wantThumbnail = !_showingBeforeEdits && !RollAnalysisPending && !_cropEditing && !HasDustPreviewOverride;
+        bool deferThumbnail = interactive && endpointEdit;
+        if (key == _publishedPreviewKey)
+        {
+            // The last preview may already have landed before pointer release.
+            if (!_interacting && wantThumbnail && key != _publishedThumbnailKey && _previewRenderedFrame is { } currentFrame)
+                await PublishSettledThumbnailAsync(currentFrame);
+            return;
+        }
 
         var box = _previewMargin;
         var assumption = _tiffInputAssumption;
         long generation = _preparedPreviews.Generation;
         bool wantClipping = ShowClipping;
-        bool wantThumbnail = !_showingBeforeEdits && !RollAnalysisPending && !_cropEditing && !HasDustPreviewOverride;
-        FrameParams? thumbnailParams = wantThumbnail && p.ResolvedOutputTarget.IsExtended
+
+        async Task PublishSettledThumbnailAsync(RenderedFrame rendered)
+        {
+            FrameParams? tileParams = p.ResolvedOutputTarget.IsExtended ? ForPreview(p).Clone() : null;
+            Bitmap tile = await Task.Run(() => BuildTile(rendered, tileParams), ct);
+            if (ct.IsCancellationRequested || key != _publishedPreviewKey || !ReferenceEquals(key.Frame, CurrentFrame)
+                || !key.Source.IsCurrent || key.Lut is { IsCurrent: false })
+            {
+                tile.Dispose();
+                return;
+            }
+            SetThumbnail(key.Frame, tile);
+            _publishedThumbnailKey = key;
+        }
+
+        Bitmap BuildTile(RenderedFrame rendered, FrameParams? tileParams)
+        {
+            RenderedFrame tileFrame = tileParams is not null
+                ? ThumbnailRenderer.Render(samplingSource, tileParams, key.Pipeline, ColorManagement)
+                : Resample.ResizeRendered(rendered, p.ResolvedOutputSpace, ThumbnailRenderer.MaxEdge, allowUpscale: false);
+            return BuildFallbackBitmap(tileFrame);
+        }
+
+        FrameParams? thumbnailParams = wantThumbnail && !deferThumbnail && p.ResolvedOutputTarget.IsExtended
             ? ForPreview(p).Clone() : null;
 
         SharpPatch? previousPatch = _publishedPreviewKey is { } published
@@ -197,7 +234,7 @@ public partial class MainViewModel
                 var cachedMaster = Volatile.Read(ref _photoPreviewMaster);
                 if (prepared is null || (roi is not null && cachedMaster?.Key != key))
                     (prepared, patch) = PreparePhotoPreview(key, p, box, assumption, ct, retain: true, roi: roi,
-                        useMetal: interactive);
+                        useMetal: interactive, endpointEdit: endpointEdit);
                 else if (roi is { } bounds && cachedMaster?.Key == key
                     && FitsPhotoPatch(bounds, prepared.PhotoSize.W, prepared.PhotoSize.H))
                     patch = CropPhotoPatch(cachedMaster.Rendered, bounds);
@@ -211,14 +248,7 @@ public partial class MainViewModel
                 SharpPatch? detail = null;
                 try
                 {
-                    if (wantThumbnail)
-                    {
-                        RenderedFrame tileFrame = thumbnailParams is not null
-                            ? ThumbnailRenderer.Render(samplingSource, thumbnailParams, key.Pipeline, ColorManagement)
-                            : Resample.ResizeRendered(prepared.Rendered, p.ResolvedOutputSpace,
-                                ThumbnailRenderer.MaxEdge, allowUpscale: false);
-                        tile = BuildFallbackBitmap(tileFrame);
-                    }
+                    if (wantThumbnail && !deferThumbnail) tile = BuildTile(prepared.Rendered, thumbnailParams);
                     if (patch is { } region) detail = PrepareSharpPatch(region);
                     return (PreparePreview(prepared.Rendered, wantClipping, prepared.Scene,
                         histogram: prepared.Histogram), tile, detail, prepared.PhotoSize);
@@ -277,6 +307,10 @@ public partial class MainViewModel
 
         if (Dispatcher.UIThread.CheckAccess()) Apply();
         else await Dispatcher.UIThread.InvokeAsync(Apply);
+        // On a fast release the final render can still be in flight. Publish the image first.
+        if (deferThumbnail && wantThumbnail && !_interacting && !_interactivePending && key == _publishedPreviewKey
+            && !ct.IsCancellationRequested)
+            await PublishSettledThumbnailAsync(preview.Rendered);
         if (!interactive && !ct.IsCancellationRequested && !HasDustPreviewOverride) SchedulePreviewWarmup();
     }
 }

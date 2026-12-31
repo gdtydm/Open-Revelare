@@ -122,11 +122,10 @@ public sealed class PresentationScene
             knownOpaque: false);
 
     /// <summary>
-    /// Adopts output produced by the closed compositor. Every write there checks finite-half
-    /// storage, while valid source scenes and source-over preserve the alpha/premultiplication
-    /// invariants. An opaque base also proves the output is exactly opaque.
+    /// Adopts pixels from an internal producer that has already established finite RGB and
+    /// premultiplied alpha. Pass true for knownOpaque only when all alpha values are one.
     /// </summary>
-    internal static PresentationScene FromCompositorOwnedPixels(
+    internal static PresentationScene FromValidatedOwnedPixels(
         Half[] linearExtendedSrgbRgba,
         PixelSize size,
         float referenceWhiteScale,

@@ -114,10 +114,17 @@ public sealed class PreviewViewportGeometry
     public double FitScale { get; }
 
     /// <summary>
-    /// Smallest useful fit multiplier. It permits physical 1:1 when fit would otherwise upscale
-    /// a small image, while preventing empty gutters when fit already downsizes it.
+    /// Smallest fit multiplier, measured against the source even when displaying a proxy.
     /// </summary>
     public double MinimumZoom { get; }
+
+    /// <summary>Allow 25% of source size, keeping Fit available for larger scans.</summary>
+    public static double MinimumZoomForFit(double sourcePixelRatioAtFit)
+    {
+        if (!double.IsFinite(sourcePixelRatioAtFit) || sourcePixelRatioAtFit <= 0)
+            throw new ArgumentOutOfRangeException(nameof(sourcePixelRatioAtFit));
+        return Math.Min(1d, 0.25d / sourcePixelRatioAtFit);
+    }
 
     /// <summary>The effective fit multiplier after applying <see cref="MinimumZoom"/>.</summary>
     public double Zoom { get; }
@@ -139,7 +146,8 @@ public sealed class PreviewViewportGeometry
         PreviewSize viewportLogicalSize,
         double renderScaling,
         double zoom = 1d,
-        PreviewPoint requestedPanLogical = default)
+        PreviewPoint requestedPanLogical = default,
+        double? sourcePixelRatioAtFit = null)
     {
         if (imageSize.Width <= 0 || imageSize.Height <= 0)
             throw new ArgumentOutOfRangeException(nameof(imageSize), "Image size must be non-empty.");
@@ -162,7 +170,7 @@ public sealed class PreviewViewportGeometry
         FitScale = Math.Min(
             ViewportPhysicalSize.Width / (double)imageSize.Width,
             ViewportPhysicalSize.Height / (double)imageSize.Height);
-        MinimumZoom = FitScale > 1d ? 1d / FitScale : 1d;
+        MinimumZoom = MinimumZoomForFit(sourcePixelRatioAtFit ?? FitScale);
         Zoom = Math.Max(zoom, MinimumZoom);
 
         double fittedWidth = imageSize.Width * FitScale;
