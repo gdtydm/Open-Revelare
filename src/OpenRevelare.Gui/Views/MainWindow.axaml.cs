@@ -555,22 +555,7 @@ public partial class MainWindow : Window
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _translate = new(0, 0);
 
-    /// <summary>
-    /// The smallest <see cref="_zoom"/> allowed right now.
-    ///
-    /// _zoom multiplies the FIT scale, so 1.0 means "fit the window" and that is normally the
-    /// floor — zooming out past fit would only shrink the photo into a sea of background. But
-    /// fit is an UPSCALE whenever the bitmap is smaller than the viewport, and that is exactly
-    /// what a crop produces: halve a 1600 px preview and the 800 px result gets blown up to
-    /// fill. In that state true 1:1 lives BELOW fit, at 1/FitScale — so a hard floor of 1.0 made
-    /// 实际大小 a dead button. It computed a target of 1/fit &lt; 1, the clamp put it straight
-    /// back to the current zoom, and nothing moved.
-    /// </summary>
-    private double MinZoom()
-    {
-        double fit = FitScale();
-        return fit > 1.0 ? 1.0 / fit : 1.0;
-    }
+    private double MinZoom() => Presentation.PreviewViewportGeometry.MinimumZoomForFit(SourcePixelRatioAtFit());
 
     /// <summary>
     /// The bitmap the letterbox math must measure.
@@ -620,16 +605,18 @@ public partial class MainWindow : Window
         return s > 0 ? s : 1.0;
     }
 
-    /// <summary>Device pixels per SOURCE pixel — what the zoom readout states. Falls back to the
-    /// preview's own ratio when the source size is unknown (nothing decoded yet).</summary>
-    private double SourcePixelRatio()
+    /// <summary>Device pixels per source pixel at fit. The readout, zoom floor and 1:1
+    /// must all use the same scale, including after cropping or changing display DPI.</summary>
+    private double SourcePixelRatioAtFit()
     {
-        double onScreen = PreviewBitmap is { } bmp
-            ? bmp.PixelSize.Width * _zoom * FitScale() * RenderScale()
-            : 0;
+        double fit = FitScale();
         double source = DisplayedSourceWidth();
-        return source > 0 && onScreen > 0 ? onScreen / source : _zoom * FitScale();
+        return source > 0 && PreviewBitmap is { } bmp && bmp.PixelSize.Width > 0
+            ? bmp.PixelSize.Width * fit * RenderScale() / source
+            : fit;
     }
+
+    private double SourcePixelRatio() => _zoom * SourcePixelRatioAtFit();
 
     private double FitScale()
     {
@@ -1080,18 +1067,8 @@ public partial class MainWindow : Window
 
     private void OnActualSizeClick(object? sender, RoutedEventArgs e)
     {
-        double fit = FitScale();
-        if (fit <= 0 || PreviewBitmap is not { } bmp || bmp.PixelSize.Width <= 0) return;
-        // 1:1 with the SOURCE FILE, not with the preview buffer — see SourcePixelRatio. Solving
-        // bmp.Width · zoom · fit = sourceWidth for zoom. WantsSharpPatch requests the
-        // original-resolution detail at that exact scale, including on high-DPI screens.
-        double source = DisplayedSourceWidth();
-        double oneToOne = source > 0
-            ? source / (bmp.PixelSize.Width * fit * RenderScale())
-            : 1.0 / fit;
-        // Floor is MinZoom(), not 1.0, so this still works on a cropped frame that fit has
-        // upscaled — see MinZoom. The ceiling is generous: a 100 MP scan in a small window needs
-        // a larger multiple of fit to reach 1:1 than a 24 MP one does.
+        if (PreviewBitmap is not { } bmp || bmp.PixelSize.Width <= 0) return;
+        double oneToOne = 1.0 / SourcePixelRatioAtFit();
         ZoomAt(new Point(ViewPort.Bounds.Width / 2, ViewPort.Bounds.Height / 2), oneToOne);
         SyncSharpPatch();
     }

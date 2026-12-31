@@ -445,7 +445,8 @@ public partial class MainWindow
                 new PreviewSize(logicalWidth, logicalHeight),
                 renderScaling,
                 _zoom,
-                new PreviewPoint(_pan.X, _pan.Y));
+                new PreviewPoint(_pan.X, _pan.Y),
+                sourcePixelRatioAtFit: SourcePixelRatioAtFit());
             PresentationPixelRect imageDestination = RoundUnclipped(geometry.DisplayedImagePhysical);
             overlays.Add(new PresentationOverlay(baseScene, imageDestination));
 

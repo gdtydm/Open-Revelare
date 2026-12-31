@@ -58,13 +58,37 @@ public sealed class PreviewViewportGeometryTests
             new PixelSize(50, 50),
             new PreviewSize(100, 100),
             renderScaling: 2,
-            zoom: 0.01,
+            zoom: 0.25,
             requestedPanLogical: new PreviewPoint(50, -50));
 
         AssertClose(4, geometry.FitScale);
-        AssertClose(0.25, geometry.MinimumZoom);
+        AssertClose(0.0625, geometry.MinimumZoom);
         AssertClose(0.25, geometry.Zoom);
         AssertRect(new PreviewRect(75, 75, 50, 50), geometry.DisplayedImagePhysical);
+    }
+
+    [Fact]
+    public void Zooming_out_from_44_percent_fit_centers_the_source_at_25_percent_on_a_scaled_display()
+    {
+        // 6000 x 4000 source, 1500 x 1000 proxy and a 2640 x 1760 physical viewport.
+        PreviewViewportGeometry geometry = new(
+            new PixelSize(1500, 1000), new PreviewSize(1320, 880), renderScaling: 2,
+            zoom: 0.01, requestedPanLogical: new PreviewPoint(-50, 200), sourcePixelRatioAtFit: 0.44);
+
+        AssertClose(0.25 / 0.44, geometry.Zoom);
+        AssertRect(new PreviewRect(570, 380, 1500, 1000), geometry.DisplayedImagePhysical);
+        AssertClose(870, geometry.NormalizedToPhysical(new PreviewPoint(0.2, 0.5)).X);
+    }
+
+    [Fact]
+    public void Fit_below_25_percent_still_shows_the_entire_image()
+    {
+        PreviewViewportGeometry geometry = new(
+            new PixelSize(1600, 800), new PreviewSize(1200, 800), renderScaling: 1,
+            zoom: 0.1, sourcePixelRatioAtFit: 0.12);
+
+        AssertClose(1, geometry.Zoom);
+        AssertRect(new PreviewRect(0, 100, 1200, 600), geometry.DisplayedImagePhysical);
     }
 
     [Fact]
